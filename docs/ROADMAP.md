@@ -6,7 +6,7 @@ What this reference implementation leaves out, and what to do next. The scope wa
 
 1. **Validate the Azure backends on the deployed environment.** `botdesk-dev` was deployed on 2026-12-06 and its infrastructure, hooks, images, sign-in redirect and RBAC are verified (`docs/INFRA.md` section 12). Everything Azure-side that needs a signed-in user or a backend run is still built against documented APIs and tested with in-process fakes. Start with a test user and no real credentials:
    1. Open the hub URL (`azd env get-value SERVICE_HUB_URI`), sign in, and chat with the real model: this is the first run of the hub's own Cosmos DB, Key Vault and Blob code paths.
-   2. `COMPUTER_BACKEND=aca-sandbox`: first start (the computer image is already in ACR), sandbox creation with the identity lifecycle `None`, the Entra-protected port, suspend and resume, snapshot. This creates billable compute.
+   2. `COMPUTER_BACKEND=aca-sandbox` through the hub: the backend itself passed 20 live checks (`scripts/live-aca-sandbox.mjs`, `docs/COMPUTER-SERVER.md` section 4.2), run as a signed-in user. What is left is the hub's own managed identity as the port caller and data-plane principal, and the PWA path, which the first sign-in covers.
    3. `aca-session`: needs `ENABLE_SESSION_POOL=true`, which costs hundreds of USD a month even idle (`docs/INFRA.md` section 2): allocation, state export on stop, restore on the next session.
    4. Playwright Workspaces (`foundry-browser`): sessions, live view, the secret store.
    5. Windows 365 for Agents, only after tenant enablement and a registered caller (`docs/INFRA.md` section 10).

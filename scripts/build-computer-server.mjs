@@ -4,6 +4,7 @@
 // Used by `npm run build:computer`, by src/computer-server/Dockerfile and by scripts/wsl-setup.ps1 (deploy).
 import { build } from 'esbuild';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { builtinModules } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -26,41 +27,6 @@ if (pinned !== playwrightVersion) {
   process.exit(1);
 }
 
-// Browser engines are loaded lazily at runtime and are never bundled; the Azure SDKs are hosting-side only (the Hub).
-const external = [
-  'playwright',
-  'playwright-core',
-  'chromium-bidi',
-  'electron',
-  'fsevents',
-  '@azure/containerapps-sandbox',
-  '@azure/identity',
-  '@modelcontextprotocol/sdk',
-];
-
-await build({
-  entryPoints: [resolve(root, 'src/computer-server/src/main.ts')],
-  outfile,
-  bundle: true,
-  platform: 'node',
-  format: 'esm',
-  target: 'node22',
-  sourcemap: true,
-  external,
-  // CommonJS dependencies expect require/__dirname inside an ESM bundle.
-  banner: {
-    js: [
-      "import { createRequire as __cr } from 'node:module';",
-      "import { fileURLToPath as __fu } from 'node:url';",
-      "import { dirname as __dn } from 'node:path';",
-      'const require = __cr(import.meta.url);',
-      'const __filename = __fu(import.meta.url);',
-      'const __dirname = __dn(__filename);',
-    ].join('\n'),
-  },
-  logLevel: 'info',
-});
-
 // Loaded at runtime through createRequire (extract.ts), so esbuild cannot bundle them: they are runtime dependencies.
 const runtimeLibraries = ['jsdom', '@mozilla/readability', 'turndown'];
 
@@ -82,6 +48,69 @@ const runtime = {
     ),
   },
 };
+
+// Browser engines are loaded lazily at runtime and are never bundled; the Azure SDKs and the MCP client are hosting-side
+// only (the Hub), so they stay external here and the check below rejects any static import of them.
+const external = [
+  'playwright',
+  'playwright-core',
+  'chromium-bidi',
+  'electron',
+  'fsevents',
+  '@azure/containerapps-sandbox',
+  '@azure/identity',
+  '@modelcontextprotocol/sdk',
+];
+
+const result = await build({
+  entryPoints: [resolve(root, 'src/computer-server/src/main.ts')],
+  outfile,
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node22',
+  sourcemap: true,
+  metafile: true,
+  external,
+  // CommonJS dependencies expect require/__dirname inside an ESM bundle.
+  banner: {
+    js: [
+      "import { createRequire as __cr } from 'node:module';",
+      "import { fileURLToPath as __fu } from 'node:url';",
+      "import { dirname as __dn } from 'node:path';",
+      'const require = __cr(import.meta.url);',
+      'const __filename = __fu(import.meta.url);',
+      'const __dirname = __dn(__filename);',
+    ].join('\n'),
+  },
+  logLevel: 'info',
+});
+
+// A static import of a package the runtime image does not install makes the server crash at start (ERR_MODULE_NOT_FOUND),
+// so fail the build instead. Lazy `import()` calls are fine: they only run when that code path does.
+const builtins = new Set(builtinModules);
+const packageOf = (specifier) => (specifier.startsWith('@') ? specifier.split('/').slice(0, 2) : specifier.split('/').slice(0, 1)).join('/');
+const undeclared = new Map();
+for (const output of Object.values(result.metafile.outputs)) {
+  for (const entry of output.imports) {
+    if (!entry.external || entry.kind === 'dynamic-import') continue;
+    const name = packageOf(entry.path);
+    if (entry.path.startsWith('node:') || builtins.has(entry.path) || builtins.has(name)) continue;
+    if (!(name in runtime.dependencies)) undeclared.set(name, entry.path);
+  }
+}
+if (undeclared.size > 0) {
+  console.error(
+    [
+      'The computer-server bundle statically imports packages the runtime image does not install:',
+      ...[...undeclared].map(([name, path]) => `  - ${name} (${path})`),
+      'Import the in-process engine from "@botdesk/computer-core/local" instead of the package root (the root re-exports the',
+      'hosting-side backends), or add the package to the runtime dependencies in scripts/build-computer-server.mjs.',
+    ].join('\n'),
+  );
+  process.exit(1);
+}
+
 writeFileSync(resolve(outDir, 'package.json'), `${JSON.stringify(runtime, null, 2)}\n`);
 
 console.log(`Computer-server bundle written to ${outfile}`);

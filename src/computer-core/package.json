@@ -6,6 +6,7 @@
   "description": "Computer backends: in-process Chromium, secure fill, semantic snapshot, network policy, remote client",
   "exports": {
     ".": "./src/index.ts",
+    "./local": "./src/local.ts",
     "./testing": "./src/testing/index.ts",
     "./remote": "./src/remote/index.ts",
     "./provisioners": "./src/provisioners/index.ts"

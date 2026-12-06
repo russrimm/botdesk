@@ -7,7 +7,7 @@ three **provisioners** (`src/computer-core/src/provisioners`) that decide where 
 | Hosting strategy | `BackendKind` | `capabilities.state` | Status |
 | --- | --- | --- | --- |
 | Dedicated WSL2 distro `botdesk-computer` | `local-linux-desktop` | `persistent` | **validated live** (this machine) |
-| ACA Sandbox microVM | `aca-sandbox` | `suspendable` | (unvalidated): no sandbox group exists yet |
+| ACA Sandbox microVM | `aca-sandbox` | `suspendable` | **validated live** (20 checks, 2026-12-06; section 4.2) |
 | ACA dynamic session (custom container pool) | `aca-session` | `ephemeral` | (unvalidated): pool exists in Bicep, nothing was allocated |
 
 One protocol, many hosts: the HTTP/JSON protocol is identical everywhere. Hosting strategies differ only in how the server is
@@ -135,10 +135,13 @@ Files go through `WorkspaceFs` (real-path containment; a symlink that points out
 - `src/computer-server/Dockerfile` (Ubuntu 24.04, **build context = repository root**, first line `# botdesk:context=.`) builds the bundle in
   a Node stage, then runs `install-desktop.sh`, installs the bundle's runtime dependencies, runs as `bot`, `EXPOSE 8080`, health check on
   `/health`, `ENTRYPOINT` = the supervisor. The infra post-provision hook reads `EXPOSE` as the session-pool target port; the server
-  listens on `COMPUTER_PORT`, then `PORT`, default 8080. The image has **not been built here (no Docker)**: (unvalidated).
+  listens on `COMPUTER_PORT`, then `PORT`, default 8080. The image is built remotely in ACR Tasks (no local Docker) and has run as an ACA Sandbox (section 4.2).
 - `npm run build:computer` (`scripts/build-computer-server.mjs`) bundles `src/computer-server/src/main.ts` with esbuild into
   `dist/computer-server/{main.mjs,package.json}`. Playwright stays external; jsdom, readability and turndown load at runtime and are runtime
-  dependencies of the generated `package.json`. The build fails if the Playwright version of the script differs from the workspace's.
+  dependencies of the generated `package.json`. The build fails if the Playwright version of the script differs from the workspace's, and if
+  `main.mjs` statically imports a package that `package.json` does not list (the first sandbox image crashed at start because the bundle imported the
+  MCP client through the `@botdesk/computer-core` root). Server code imports the in-process engine from `@botdesk/computer-core/local`, never the root
+  (an ESLint rule enforces it); CI runs the build.
 - Keep `*.sh` and the Dockerfile on LF line endings (suggested `.gitattributes`: `*.sh text eol=lf`, `src/computer-server/Dockerfile text eol=lf`).
   The WSL setup and the Dockerfile also strip CRs, so a Windows checkout still works.
 
@@ -175,7 +178,7 @@ bundle and the whole disk, and Chromium's password manager stored nothing; exec 
 export/import; clean stop with no leftover process. It is not part of `npm test` (the file is `test/wsl.live.ts`; it runs only with
 `BOTDESK_WSL_LIVE=1`, which the dedicated config sets).
 
-### 4.2 ACA Sandbox (unvalidated live)
+### 4.2 ACA Sandbox (validated live)
 
 `createAcaSandboxComputer` -> `AcaSandboxProvisioner` (typed against `@azure/containerapps-sandbox` 2.0.0-beta.1; the SDK client is behind the
 `SandboxApi` interface, so tests use a fake). Per user computer it finds a sandbox by the labels `botdesk-user` and `botdesk-computer` or
@@ -201,8 +204,29 @@ creates one:
 7. Waits for `/health`; if the image entrypoint did not start the server within 45 s, starts it once through `exec` as `bot`.
 
 Settings read from the environment by the factory: `SANDBOX_IMAGE`, `AZURE_TENANT_ID`, `SANDBOX_IDENTITY_ID`, `SANDBOX_GROUP`, `SANDBOX_REGION`,
-`AZURE_SUBSCRIPTION_ID`, `AZURE_RESOURCE_GROUP`. Open questions: whether a managed identity's `oid` is accepted in `objectIds` (the documentation lists user object
-ids), the exact ordering and IP-literal glob semantics of `hostRules`, and the port semantics of `transportRules`.
+`AZURE_SUBSCRIPTION_ID`, `AZURE_RESOURCE_GROUP`.
+
+**Live validation (2026-12-06).** `scripts/live-aca-sandbox.mjs` drives the provisioner and `RemoteComputer` against a real sandbox group (no hub, no model) and passed
+all 20 checks: disk image import, create, the Entra-protected port (no credentials 401, Entra token without the app token 401, both 200), the stored request shape,
+identity lifecycle `None`, a shell as `bot`, files, a desktop screenshot, Chromium reading https://example.com, egress (public web reachable, metadata, wire server and private
+addresses blocked, allow-list mode and back), identity isolation with every egress block lifted (no `IDENTITY_ENDPOINT`, no IMDS token) against a positive control that does serve a token
+(lifecycle `All`), suspend and resume (a running process and a file survive), snapshot and restore, and delete. Run it with `node node_modules/tsx/dist/cli.mjs scripts/live-aca-sandbox.mjs`
+(settings from `azd env get-values`; it needs the data-plane role *Container Apps SandboxGroup Data Owner* on the group and cleans up what it creates). What it found and fixed:
+
+- **The image crashed at start** (`ERR_MODULE_NOT_FOUND`): the server bundle imported the MCP client through the computer-core root. See the build guard in section 3.
+- **Egress policy limits.** `transportRules` accept at most 10 rules (one IPv4 CIDR and one port list each), so the private ranges are covered by exactly 10; host patterns must be a hostname or glob without
+  scheme, port, brackets or spaces, so IPv6 loopback and private ranges are `::1`, `fe80::*`, `fc*::*` and `fd*::*` (the bracketed forms were rejected). Validation errors list each problem without an index, so
+  the provisioner now prints the service's detail lines (`explainServiceError`).
+- **TLS interception.** All https egress goes through a proxy that re-signs with its own CA (`ADC Egress Proxy Root CA`), installed at boot as `/usr/local/share/ca-certificates/adc-proxy-ca.crt`.
+  `curl`, `git` and Python trust it through the system store; Chromium reads only its NSS database, so every https page failed with `ERR_CERT_AUTHORITY_INVALID`. `src/computer-server/src/trust-store.ts` imports the
+  locally installed CAs into `~/.pki/nssdb` before each browser start (needs `certutil`, package `libnss3-tools`), and the image sets `NODE_EXTRA_CA_CERTS` (passed through the `exec` allow-list) for `node` and `npm`.
+  Tools with their own CA bundle (for example `pip`) need `REQUESTS_CA_BUNDLE` or `PIP_CERT` pointed at `/etc/ssl/certs/ca-certificates.crt`.
+- **Snapshot restore.** The service rejects `environment` (like `resources`) when a sandbox is created from a snapshot, and the restored sandbox keeps the snapshot's environment. That includes `COMPUTER_TOKEN`, which is
+  why the hub derives it from a stable secret.
+- Timings: the group disk image import takes about 55 s once per image tag (2 s when it exists), a new sandbox answers in about 7 s, suspend takes about 7 s, resume about 4 s and a snapshot restore about 6 s.
+
+Not covered: the Hub's own managed identity as the port caller (the validation ran as a signed-in user, so whether a managed identity's `oid` is accepted in `objectIds` is still open), the optional Blob and
+data-disk volumes, and the hub's end-to-end path through the PWA.
 
 ### 4.3 ACA dynamic session (unvalidated live)
 
@@ -296,8 +320,7 @@ Per-action failures never throw (`act`, `semantic`, `fillSecret`); other methods
 
 ## 8. Known gaps
 
-- (unvalidated) ACA Sandbox and ACA session provisioners: written against the SDK `.d.ts`, Learn and the sandboxes documentation, tested with fakes and against the real server routes, never run against Azure.
-- (unvalidated) The Docker image: `Dockerfile` has not been built here; the same `install-desktop.sh` was proven in the WSL distro.
-- (unvalidated) Entra `objectIds` semantics for a managed identity; egress `hostRules` ordering and IP-literal globs; `transportRules` port semantics.
+- (unvalidated) The ACA session provisioner: written against the documentation, tested with fakes and against the real server routes; the pool is off, so nothing was allocated.
+- (unvalidated) Entra `objectIds` with a managed identity's `oid` (the ACA Sandbox validation ran as a signed-in user), and the optional Blob and data-disk volumes.
 - The ACA session pool may or may not forward the `identifier` query parameter to the container; the server ignores unknown query parameters either way.
 - LibreOffice is optional (`INSTALL_LIBREOFFICE=1`) and was not installed or exercised.

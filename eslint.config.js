@@ -57,4 +57,24 @@ export default tseslint.config(
     ...reactHooks.configs.flat.recommended,
     files: ['src/web/**/*.{ts,tsx}'],
   },
+  // Computer-server: bundled into the computer image, which installs only a short list of runtime packages. The
+  // computer-core root also re-exports the hosting-side backends (MCP client, Azure SDKs), so use the /local entry.
+  {
+    files: ['src/computer-server/src/**/*.ts'],
+    ignores: ['**/*.test.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: '@botdesk/computer-core',
+              message:
+                'Import from "@botdesk/computer-core/local" or "/remote": the package root re-exports hosting-side code the computer image does not install.',
+            },
+          ],
+        },
+      ],
+    },
+  },
 );

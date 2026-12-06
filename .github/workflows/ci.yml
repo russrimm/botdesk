@@ -25,6 +25,8 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+      # The computer image installs only what this bundle declares; the script fails on any other static external import.
+      - run: npm run build:computer
       # The real PWA against a real hub with the scripted model (needs the built web app).
       - run: npm run e2e
       - name: Keep E2E traces
