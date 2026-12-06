@@ -21,7 +21,7 @@ What this reference implementation leaves out, and what to do next. The scope wa
 |---|---|
 | Scale | One hub replica. The routine scheduler's lease is write-then-verify because the document store has no compare-and-set (Cosmos ETags would harden it), and rate limits are per replica |
 | Sandboxes | The optional Blob volume (`computer-state`, provisioned with its role) is not mounted by the hub: a sandbox keeps its state on its own disk, preserved by suspend, resume and snapshots. With Storage public access disabled (the default private-networking layout) a platform-made Blob mount is expected not to work anyway |
-| Telemetry | The Azure Monitor and OpenTelemetry packages (`@azure/monitor-opentelemetry`, `@opentelemetry/api`) are optional and not installed, so telemetry is a no-op until they are added |
+| Telemetry | Request telemetry is named by HTTP method only (the hub is one bundled Fastify app, so there is no route instrumentation); group by `url` in queries, or set `http.route` from a Fastify hook |
 | Connectors | Command-based MCP connectors are development-only. GitHub is not in the catalog because it needs a personal access token the install flow cannot ask for |
 | Teach | Key frames of a recording are stored but nothing displays them yet |
 | Windows 365 | The screen-share viewer integration is unvalidated, and the session API's token audience is not published, so `W365_TOKEN_SCOPE` has no default |
