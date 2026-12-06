@@ -225,8 +225,11 @@ addresses blocked, allow-list mode and back), identity isolation with every egre
   why the hub derives it from a stable secret.
 - Timings: the group disk image import takes about 55 s once per image tag (2 s when it exists), a new sandbox answers in about 7 s, suspend takes about 7 s, resume about 4 s and a snapshot restore about 6 s.
 
-Not covered: the Hub's own managed identity as the port caller (the validation ran as a signed-in user, so whether a managed identity's `oid` is accepted in `objectIds` is still open), the optional Blob and
-data-disk volumes, and the hub's end-to-end path through the PWA.
+**The hub's managed identity as the port caller** was checked separately: a one-off Container Apps job running as `id-hub` called a sandbox whose port admitted only that identity's object ID. Its token
+(`oid` = the identity's principal ID, `idtyp=app`, the ingress audience) was accepted: 200 on `/v1/status` with the app token, 401 `A valid computer token is required.` without it, and `exec` ran as `bot`; a signed-in
+user was refused with 403. So an `objectIds` entry works with a managed identity's principal ID.
+
+Not covered: the hub's own use of the data-plane role (the assignment exists; the run used a signed-in user holding the same role), the optional Blob and data-disk volumes, and the hub's end-to-end path through the PWA.
 
 ### 4.3 ACA dynamic session (unvalidated live)
 
@@ -321,6 +324,6 @@ Per-action failures never throw (`act`, `semantic`, `fillSecret`); other methods
 ## 8. Known gaps
 
 - (unvalidated) The ACA session provisioner: written against the documentation, tested with fakes and against the real server routes; the pool is off, so nothing was allocated.
-- (unvalidated) Entra `objectIds` with a managed identity's `oid` (the ACA Sandbox validation ran as a signed-in user), and the optional Blob and data-disk volumes.
+- (unvalidated) The hub's own use of the sandbox data-plane role, and the optional Blob and data-disk volumes (the managed identity as the port caller is verified, section 4.2).
 - The ACA session pool may or may not forward the `identifier` query parameter to the container; the server ignores unknown query parameters either way.
 - LibreOffice is optional (`INSTALL_LIBREOFFICE=1`) and was not installed or exercised.
