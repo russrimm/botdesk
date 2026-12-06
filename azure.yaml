@@ -1,0 +1,41 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Azure/azure-dev/main/schemas/v1.0/azure.yaml.json
+name: botdesk
+metadata:
+  template: botdesk@0.1.0
+
+requiredVersions:
+  azd: ">= 1.30.0"
+
+# Infrastructure: Bicep at subscription scope (infra/main.bicep + infra/modules/*). See docs/INFRA.md.
+infra:
+  provider: bicep
+  path: infra
+
+services:
+  # Hub: API + realtime + orchestrator + scheduler, and it serves the built PWA. One image, built remotely in ACR Tasks
+  # (no local Docker needed). Context is the repo root because the Dockerfile builds the npm workspaces.
+  hub:
+    project: .
+    language: ts
+    host: containerapp
+    docker:
+      path: src/hub/Dockerfile
+      context: .
+      remoteBuild: true
+
+# Hooks are skippable with BOTDESK_SKIP_HOOKS=true (CI, dry runs). See docs/INFRA.md for every switch.
+hooks:
+  preprovision:
+    windows:
+      shell: pwsh
+      run: ./scripts/preprovision.ps1
+    posix:
+      shell: sh
+      run: ./scripts/preprovision.sh
+  postprovision:
+    windows:
+      shell: pwsh
+      run: ./scripts/postprovision.ps1
+    posix:
+      shell: sh
+      run: ./scripts/postprovision.sh

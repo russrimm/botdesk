@@ -1,0 +1,501 @@
+// BotDesk on Azure: Container Apps hub + ACA Sandboxes / dynamic sessions computers + Cosmos DB, Key Vault, Storage,
+// ACR, monitoring. Reuses an existing Foundry account (adds RBAC only). See docs/INFRA.md.
+targetScope = 'subscription'
+
+// ---- Core --------------------------------------------------------------------------------------------------------
+@minLength(1)
+@maxLength(64)
+@description('azd environment name (AZURE_ENV_NAME). Drives the resource group name and the unique resource token.')
+param environmentName string
+
+@minLength(1)
+@description('Primary Azure region (AZURE_LOCATION). eastus is validated for Sandboxes, session pools, Playwright Workspaces and the gpt-6-luna deployment.')
+param location string
+
+@description('Region for Cosmos DB (COSMOS_LOCATION); empty uses the primary region. A subscription can lack Cosmos DB access in a region (see isSubscriptionRegionAccessAllowedForRegular in `az cosmosdb locations list`). The data-plane endpoint is global, so the hub works across regions.')
+param cosmosLocation string = ''
+@description('Object ID of the identity running azd (AZURE_PRINCIPAL_ID). Gets Key Vault Secrets Officer so the postprovision hook can store secrets. Empty skips the assignment.')
+param principalId string = ''
+
+@allowed([
+  'User'
+  'ServicePrincipal'
+  'Group'
+])
+@description('Type of principalId. Use ServicePrincipal when azd runs in CI with a service principal.')
+param principalType string = 'User'
+
+// ---- Foundry (reused, not created) -------------------------------------------------------------------------------
+@description('Resource group of the existing Foundry (Azure AI Services) account. It must be in this subscription.')
+param existingFoundryResourceGroup string
+
+@description('Name of the existing Foundry account that hosts the model deployment.')
+param existingFoundryAccountName string
+
+@description('Model deployment used by the planner and the computer-use loop.')
+param foundryDeploymentName string = 'gpt-6-luna'
+
+// ---- Hub + computers ----------------------------------------------------------------------------------------------
+@description('True once the hub container app exists (azd sets SERVICE_HUB_RESOURCE_EXISTS) so provisioning keeps the deployed image.')
+param hubExists bool = false
+
+@allowed([
+  'aca-sandbox'
+  'aca-session'
+  'foundry-browser'
+  'w365-agents'
+])
+@description('Default computer backend for the hub (COMPUTER_BACKEND).')
+param computerBackend string = 'aca-sandbox'
+
+@description('Computer image in the registry (SANDBOX_IMAGE). Empty until the postprovision hook builds it; the session pool uses a public placeholder meanwhile.')
+param sandboxImage string = ''
+
+@minValue(1)
+@maxValue(65535)
+@description('Port the computer-server listens on (used as the session pool target port). The hook detects it from src/computer-server/Dockerfile EXPOSE.')
+param computerServerPort int = 8080
+
+@description('Deploy the ACA dynamic-session pool (the aca-session backend; ENABLE_SESSION_POOL). Off by default: the service requires at least one ready session, and a custom-container pool runs on dedicated 16-vCPU compute that is billed while any session is ready or active, so it costs money even when idle. The sandbox backend (the default) does not need it.')
+param enableSessionPool bool = false
+
+@minValue(2)
+param sessionPoolMaxConcurrentSessions int = 10
+
+@minValue(300)
+@maxValue(3600)
+param sessionPoolCooldownSeconds int = 1800
+
+// ---- Optional capabilities ----------------------------------------------------------------------------------------
+@description('Deploy the Playwright Workspaces workspace (foundry-browser backend). Needs the Microsoft.LoadTestService provider registered.')
+param enablePlaywrightWorkspace bool = true
+
+@description('Playwright Workspaces secret store ID (PLAYWRIGHT_SECRET_STORE_ID; an identifier, not a credential). Secret stores are created in the portal; leave empty until then.')
+param playwrightStoreId string = ''
+
+@description('Windows 365 for Agents pool ID (W365_POOL_ID). Documentation-only integration; the pool is created by a tenant admin.')
+param w365PoolId string = ''
+
+@description('Windows 365 for Agents session API endpoint (W365_SESSION_API).')
+param w365SessionApi string = ''
+
+@allowed([
+  'local'
+  'graph'
+])
+param mailProvider string = 'local'
+
+param mailDomain string = 'mail.botdesk.local'
+
+// ---- Written back by the postprovision hook -----------------------------------------------------------------------
+@description('Client ID of the Entra app registration (ENTRA_CLIENT_ID). Set by the hook; empty on the first provision.')
+param entraClientId string = ''
+
+@description('Comma-separated paths that bypass sign-in.')
+param authExcludedPaths string = '/api/health,/hooks/*'
+
+@allowed([
+  'RedirectToLoginPage'
+  'Return401'
+  'Return403'
+  'AllowAnonymous'
+])
+param authUnauthenticatedAction string = 'RedirectToLoginPage'
+
+@description('Public VAPID key (VAPID_PUBLIC_KEY). Set by the hook after it stores the private key in Key Vault.')
+param vapidPublicKey string = ''
+
+@description('VAPID subject (mailto: or https: URL). Defaults to the hub URL.')
+param vapidSubject string = ''
+
+// ---- Data protection / cost knobs ---------------------------------------------------------------------------------
+@description('Private networking (ENABLE_PRIVATE_NETWORKING): the Container Apps environment joins a virtual network and Cosmos DB, Blob Storage and Key Vault get private endpoints (with private DNS) and public network access disabled. Required where policy forces public access off (for example MCAPS subscriptions); about 25 USD/month for the three endpoints. Set false only where the data stores may be public. The environment cannot be switched in place: changing this on an existing deployment needs the environment recreated.')
+param enablePrivateNetworking bool = true
+
+@description('Allow shared-key access on the storage account. Keep false unless a consumer is verified to need keys or SAS.')
+param allowStorageSharedKeyAccess bool = false
+
+@minValue(7)
+@maxValue(90)
+@description('Key Vault soft-delete retention. Purge protection is on, so a deleted vault name stays reserved this long.')
+param keyVaultSoftDeleteRetentionDays int = 7
+
+@minValue(30)
+@maxValue(730)
+param logRetentionDays int = 30
+
+@description('Default TTL of the Cosmos events container in seconds (default 30 days).')
+param eventsTtlSeconds int = 2592000
+
+// ---- Naming and tags ----------------------------------------------------------------------------------------------
+// Names are computed here (not read from module outputs) so role-assignment GUIDs are known when the deployment starts
+// and `what-if` can show every assignment.
+var resourceToken = toLower(uniqueString(subscription().id, environmentName, location))
+var tags = {
+  'azd-env-name': environmentName
+}
+var names = {
+  hubIdentity: 'id-hub-${resourceToken}'
+  sandboxesIdentity: 'id-sandboxes-${resourceToken}'
+  logAnalytics: 'log-${resourceToken}'
+  applicationInsights: 'appi-${resourceToken}'
+  registry: 'cr${take(toLower(replace(environmentName, '-', '')), 12)}${resourceToken}'
+  keyVault: 'kv-${resourceToken}'
+  storage: 'st${resourceToken}'
+  cosmos: 'cosmos-${resourceToken}'
+  virtualNetwork: 'vnet-${resourceToken}'
+  containerEnvironment: 'cae-${resourceToken}'
+  sandboxGroup: 'sbg-${resourceToken}'
+  sessionPool: 'pool${resourceToken}'
+  playwright: 'pw-${resourceToken}'
+  hubApp: 'ca-hub-${resourceToken}'
+}
+// Matches what the MCAPS governance policy enforces anyway, so the template and the deployed state agree.
+var dataPublicNetworkAccess = enablePrivateNetworking ? 'Disabled' : 'Enabled'
+var identityResourceType = 'Microsoft.ManagedIdentity/userAssignedIdentities'
+var hubIdentityResourceId = resourceId(subscription().subscriptionId, rg.name, identityResourceType, names.hubIdentity)
+var sandboxesIdentityResourceId = resourceId(
+  subscription().subscriptionId,
+  rg.name,
+  identityResourceType,
+  names.sandboxesIdentity
+)
+var computerStateContainerName = 'computer-state'
+// The hub's own containers (artifacts: attachments and thumbnails; session-state: sealed state of ephemeral computers).
+// Not computer-state: the sandbox mounts that one as its volume, so nothing of the hub's belongs in it.
+var artifactsContainerName = 'botdesk-artifacts'
+var sessionStateContainerName = 'session-state'
+var keyEncryptionKeyName = 'vault-kek'
+var cosmosRegion = empty(cosmosLocation) ? location : cosmosLocation
+
+resource rg 'Microsoft.Resources/resourceGroups@2025-04-01' = {
+  name: 'rg-${environmentName}'
+  location: location
+  tags: tags
+}
+
+// ---- Identities and monitoring ------------------------------------------------------------------------------------
+module identities 'modules/identities.bicep' = {
+  name: 'identities'
+  scope: rg
+  params: {
+    location: location
+    tags: tags
+    hubIdentityName: names.hubIdentity
+    sandboxesIdentityName: names.sandboxesIdentity
+  }
+}
+
+module monitoring 'modules/monitoring.bicep' = {
+  name: 'monitoring'
+  scope: rg
+  params: {
+    location: location
+    tags: tags
+    logAnalyticsName: names.logAnalytics
+    applicationInsightsName: names.applicationInsights
+    retentionInDays: logRetentionDays
+  }
+}
+
+// ---- Data, secrets and registry -----------------------------------------------------------------------------------
+module registry 'modules/registry.bicep' = {
+  name: 'registry'
+  scope: rg
+  params: {
+    name: names.registry
+    location: location
+    tags: tags
+    logAnalyticsId: monitoring.outputs.logAnalyticsId
+  }
+}
+
+module keyVault 'modules/keyvault.bicep' = {
+  name: 'keyvault'
+  scope: rg
+  params: {
+    name: names.keyVault
+    location: location
+    tags: tags
+    logAnalyticsId: monitoring.outputs.logAnalyticsId
+    softDeleteRetentionInDays: keyVaultSoftDeleteRetentionDays
+    keyName: keyEncryptionKeyName
+    publicNetworkAccess: dataPublicNetworkAccess
+  }
+}
+
+module storage 'modules/storage.bicep' = {
+  name: 'storage'
+  scope: rg
+  params: {
+    name: names.storage
+    location: location
+    tags: tags
+    allowSharedKeyAccess: allowStorageSharedKeyAccess
+    publicNetworkAccess: dataPublicNetworkAccess
+    containerNames: [
+      artifactsContainerName
+      computerStateContainerName
+      sessionStateContainerName
+    ]
+  }
+}
+
+module cosmos 'modules/cosmos.bicep' = {
+  name: 'cosmos'
+  scope: rg
+  params: {
+    name: names.cosmos
+    location: cosmosRegion
+    tags: tags
+    logAnalyticsId: monitoring.outputs.logAnalyticsId
+    hubIdentityId: hubIdentityResourceId
+    hubPrincipalId: identities.outputs.hubPrincipalId
+    eventsTtlSeconds: eventsTtlSeconds
+    publicNetworkAccess: dataPublicNetworkAccess
+  }
+}
+
+// ---- Private networking -------------------------------------------------------------------------------------------
+// The virtual network, the private DNS zones and one private endpoint per data store. The endpoints live in the primary
+// region; the Cosmos DB account may be in another region (cosmosLocation), which private endpoints support.
+module network 'modules/network.bicep' = if (enablePrivateNetworking) {
+  name: 'network'
+  scope: rg
+  params: {
+    name: names.virtualNetwork
+    location: location
+    tags: tags
+  }
+}
+
+module keyVaultEndpoint 'modules/private-endpoint.bicep' = if (enablePrivateNetworking) {
+  name: 'pe-keyvault'
+  scope: rg
+  params: {
+    name: 'pe-${names.keyVault}'
+    location: location
+    tags: tags
+    subnetId: network.?outputs.privateEndpointSubnetId ?? ''
+    targetResourceId: keyVault.outputs.id
+    groupId: 'vault'
+    privateDnsZoneId: network.?outputs.keyVaultZoneId ?? ''
+  }
+}
+
+module storageEndpoint 'modules/private-endpoint.bicep' = if (enablePrivateNetworking) {
+  name: 'pe-storage'
+  scope: rg
+  params: {
+    name: 'pe-${names.storage}'
+    location: location
+    tags: tags
+    subnetId: network.?outputs.privateEndpointSubnetId ?? ''
+    targetResourceId: storage.outputs.id
+    groupId: 'blob'
+    privateDnsZoneId: network.?outputs.blobZoneId ?? ''
+  }
+}
+
+module cosmosEndpoint 'modules/private-endpoint.bicep' = if (enablePrivateNetworking) {
+  name: 'pe-cosmos'
+  scope: rg
+  params: {
+    name: 'pe-${names.cosmos}'
+    location: location
+    tags: tags
+    subnetId: network.?outputs.privateEndpointSubnetId ?? ''
+    targetResourceId: cosmos.outputs.id
+    groupId: 'Sql'
+    privateDnsZoneId: network.?outputs.cosmosZoneId ?? ''
+  }
+}
+
+// ---- Compute ------------------------------------------------------------------------------------------------------
+module containerEnvironment 'modules/container-env.bicep' = {
+  name: 'container-env'
+  scope: rg
+  params: {
+    name: names.containerEnvironment
+    location: location
+    tags: tags
+    logAnalyticsName: monitoring.outputs.logAnalyticsName
+    infrastructureSubnetId: network.?outputs.environmentSubnetId ?? ''
+  }
+}
+
+module sandboxGroup 'modules/sandbox-group.bicep' = {
+  name: 'sandbox-group'
+  scope: rg
+  params: {
+    name: names.sandboxGroup
+    location: location
+    tags: tags
+    identityId: identities.outputs.sandboxesId
+  }
+}
+
+module sessionPool 'modules/session-pool.bicep' = if (enableSessionPool) {
+  name: 'session-pool'
+  scope: rg
+  params: {
+    name: names.sessionPool
+    location: location
+    tags: tags
+    environmentId: containerEnvironment.outputs.id
+    identityId: identities.outputs.sandboxesId
+    acrLoginServer: registry.outputs.loginServer
+    image: sandboxImage
+    targetPort: computerServerPort
+    maxConcurrentSessions: sessionPoolMaxConcurrentSessions
+    cooldownPeriodInSeconds: sessionPoolCooldownSeconds
+  }
+}
+
+module playwright 'modules/playwright.bicep' = if (enablePlaywrightWorkspace) {
+  name: 'playwright'
+  scope: rg
+  params: {
+    name: names.playwright
+    location: location
+    tags: tags
+  }
+}
+
+// ---- Access -------------------------------------------------------------------------------------------------------
+module foundryAccess 'modules/foundry-rbac.bicep' = {
+  name: 'foundry-access'
+  scope: resourceGroup(existingFoundryResourceGroup)
+  params: {
+    foundryAccountName: existingFoundryAccountName
+    identityId: hubIdentityResourceId
+    principalId: identities.outputs.hubPrincipalId
+  }
+}
+
+module rbac 'modules/rbac.bicep' = {
+  name: 'rbac'
+  scope: rg
+  dependsOn: [
+    registry
+    keyVault
+    storage
+    sandboxGroup
+    sessionPool
+  ]
+  params: {
+    hubIdentityId: hubIdentityResourceId
+    hubPrincipalId: identities.outputs.hubPrincipalId
+    sandboxesIdentityId: sandboxesIdentityResourceId
+    sandboxesPrincipalId: identities.outputs.sandboxesPrincipalId
+    deployerPrincipalId: principalId
+    deployerPrincipalType: principalType
+    registryName: names.registry
+    keyVaultName: names.keyVault
+    keyName: keyEncryptionKeyName
+    storageAccountName: names.storage
+    computerStateContainerName: computerStateContainerName
+    sandboxGroupName: names.sandboxGroup
+    sessionPoolName: names.sessionPool
+    deploySessionPoolAccess: enableSessionPool
+    deployPlaywrightAccess: enablePlaywrightWorkspace
+    playwrightWorkspaceName: names.playwright
+    playwrightPrincipalId: playwright.?outputs.principalId ?? ''
+  }
+}
+
+// ---- Hub ----------------------------------------------------------------------------------------------------------
+// Keep whatever image `azd deploy` shipped when the app already exists; otherwise start from a public placeholder.
+module hubImage 'modules/hub-image.bicep' = {
+  name: 'hub-image'
+  scope: rg
+  params: {
+    name: names.hubApp
+    exists: hubExists
+    fallbackImage: 'mcr.microsoft.com/k8se/quickstart:latest'
+  }
+}
+
+module hub 'modules/hub-app.bicep' = {
+  name: 'hub'
+  scope: rg
+  dependsOn: [
+    rbac
+    keyVaultEndpoint
+    storageEndpoint
+    cosmosEndpoint
+  ]
+  params: {
+    name: names.hubApp
+    location: location
+    tags: tags
+    environmentId: containerEnvironment.outputs.id
+    environmentDefaultDomain: containerEnvironment.outputs.defaultDomain
+    acrLoginServer: registry.outputs.loginServer
+    identityId: identities.outputs.hubId
+    identityClientId: identities.outputs.hubClientId
+    identityPrincipalId: identities.outputs.hubPrincipalId
+    exists: hubExists
+    image: hubImage.outputs.image
+    keyVaultEndpoint: keyVault.outputs.vaultUri
+    keyVaultKeyName: keyEncryptionKeyName
+    cosmosEndpoint: cosmos.outputs.endpoint
+    cosmosDatabaseName: cosmos.outputs.databaseName
+    storageBlobEndpoint: storage.outputs.blobEndpoint
+    foundryEndpoint: foundryAccess.outputs.endpoint
+    foundryDeploymentName: foundryDeploymentName
+    applicationInsightsConnectionString: monitoring.outputs.applicationInsightsConnectionString
+    computerBackend: computerBackend
+    sandboxGroupName: sandboxGroup.outputs.name
+    sandboxRegion: location
+    sandboxIdentityId: identities.outputs.sandboxesId
+    sandboxImage: sandboxImage
+    sessionPoolEndpoint: sessionPool.?outputs.managementEndpoint ?? ''
+    playwrightWorkspaceId: playwright.?outputs.workspaceId ?? ''
+    playwrightRegion: enablePlaywrightWorkspace ? location : ''
+    playwrightStoreId: playwrightStoreId
+    w365PoolId: w365PoolId
+    w365SessionApi: w365SessionApi
+    mailProvider: mailProvider
+    mailDomain: mailDomain
+    entraClientId: entraClientId
+    authExcludedPaths: authExcludedPaths
+    authUnauthenticatedAction: authUnauthenticatedAction
+    vapidPublicKey: vapidPublicKey
+    vapidSubject: vapidSubject
+  }
+}
+
+// ---- Outputs (UPPERCASE names become azd environment variables) ---------------------------------------------------
+output AZURE_LOCATION string = location
+output PRIVATE_NETWORKING_ENABLED bool = enablePrivateNetworking
+output AZURE_TENANT_ID string = tenant().tenantId
+output AZURE_RESOURCE_GROUP string = rg.name
+output AZURE_CONTAINER_REGISTRY_ENDPOINT string = registry.outputs.loginServer
+output AZURE_CONTAINER_REGISTRY_NAME string = registry.outputs.name
+output AZURE_CONTAINER_ENVIRONMENT_NAME string = containerEnvironment.outputs.name
+output AZURE_LOG_ANALYTICS_WORKSPACE_ID string = monitoring.outputs.logAnalyticsId
+output AZURE_APPLICATION_INSIGHTS_NAME string = monitoring.outputs.applicationInsightsName
+output AZURE_KEY_VAULT_NAME string = keyVault.outputs.name
+output AZURE_KEY_VAULT_ENDPOINT string = keyVault.outputs.vaultUri
+output KEYVAULT_KEY_NAME string = keyEncryptionKeyName
+output AZURE_COSMOS_ACCOUNT_NAME string = cosmos.outputs.name
+output COSMOS_ENDPOINT string = cosmos.outputs.endpoint
+output COSMOS_DATABASE string = cosmos.outputs.databaseName
+output AZURE_STORAGE_ACCOUNT_NAME string = storage.outputs.name
+output STORAGE_ACCOUNT_URL string = storage.outputs.blobEndpoint
+output FOUNDRY_ENDPOINT string = foundryAccess.outputs.endpoint
+output FOUNDRY_DEPLOYMENT string = foundryDeploymentName
+output SANDBOX_GROUP string = sandboxGroup.outputs.name
+output SANDBOX_REGION string = location
+output SESSION_POOL_NAME string = sessionPool.?outputs.name ?? ''
+output SESSION_POOL_ENDPOINT string = sessionPool.?outputs.managementEndpoint ?? ''
+output AZURE_USER_ASSIGNED_IDENTITY_HUB_ID string = identities.outputs.hubId
+output AZURE_USER_ASSIGNED_IDENTITY_SANDBOXES_ID string = identities.outputs.sandboxesId
+output PLAYWRIGHT_WORKSPACE_ID string = playwright.?outputs.workspaceId ?? ''
+output PLAYWRIGHT_REGION string = enablePlaywrightWorkspace ? location : ''
+output SERVICE_HUB_NAME string = hub.outputs.name
+output SERVICE_HUB_FQDN string = hub.outputs.fqdn
+output SERVICE_HUB_URI string = hub.outputs.uri
+output SERVICE_HUB_IDENTITY_PRINCIPAL_ID string = identities.outputs.hubPrincipalId
+output SERVICE_HUB_IDENTITY_CLIENT_ID string = identities.outputs.hubClientId

@@ -1,0 +1,214 @@
+# @botdesk/hub
+
+The control plane of BotDesk: REST API, realtime events, the bot runtime host, the per-user computer, the vault, approvals,
+secure forms, take-overs and the live view. It hosts `@botdesk/agent` (planner + computer-use) and turns hub services
+into the agent's `AgentPorts`. One Node process; Fastify 5.
+
+```
+web client ──REST/WS──▶ routes ──▶ services ──▶ stores (sqlite | cosmos), keys (local | Key Vault), artifacts (files | Blob)
+                                      │
+                                      ├─ runs ──▶ BotRuntime (agent) ──ports──▶ conversations, computers, vault, approvals, ...
+                                      └─ computers ──▶ Computer backend (local-chromium | local-linux-desktop | aca-sandbox | aca-session | foundry-browser | w365-agents | mock)
+```
+
+## Run it locally
+
+Prerequisites: Node 22+ (developed on 26), `npm install` done at the repository root, Playwright Chromium installed.
+
+```powershell
+# 1. build the web client once (optional; the hub serves src/web/dist at / when it exists)
+npm run build:web
+
+# 2. start the hub with the scripted model (no cloud needed) and a real local browser
+npm run dev -w @botdesk/hub                       # tsx watch; http://localhost:8787
+
+# or against the real model (Entra token from `az login` is picked up by DefaultAzureCredential)
+$env:FOUNDRY_ENDPOINT = "https://<resource>.cognitiveservices.azure.com/"
+$env:FOUNDRY_DEPLOYMENT = "gpt-6-luna"
+npm run dev -w @botdesk/hub
+```
+
+`AUTH_MODE=dev` (the default) signs everybody in as one dev user; the `x-botdesk-dev-user: <alias>` header selects another
+user, which is how isolation is tested. `AUTH_MODE=entra` trusts the `X-MS-CLIENT-PRINCIPAL*` headers set by Container Apps
+authentication, and only on routes the platform authenticates (never `/api/health` or `/hooks/*`).
+
+### Demo walkthrough (the demo site: sign-in + one-time code + a consequential click + a human step)
+
+```powershell
+# terminal 1: the demo site (prints its port, credentials, TOTP secret and the Chromium host-mapping switch)
+npm run start -w @botdesk/demo-site
+
+# terminal 2: the hub with a browser that maps acme.test / evil.test to the demo site
+$env:COMPUTER_HEADLESS = "false"                                   # watch the browser (default: headless)
+$env:COMPUTER_ALLOW_PRIVATE_HOSTS = "127.0.0.1,*.test"             # demos only; weakens the SSRF guard
+$env:COMPUTER_LAUNCH_ARGS = '["--host-resolver-rules=MAP acme.test 127.0.0.1,MAP evil.test 127.0.0.1"]'
+npm run dev -w @botdesk/hub
+```
+
+1. Open `http://localhost:8787`, create a bot, then on the **Vault** page add a login: site `http://acme.test:4010`, username
+   `demo.user@example.com`, password `correct-horse-battery`, one-time-code secret `JBSWY3DPEHPK3PXP`.
+2. On the **Rules** page add a rule "Sending a report or message to other people" with **Ask first**.
+3. Ask the bot: "Sign in to http://acme.test:4010/login with the saved login and send the report to finance." The bot types
+   the credentials through the vault (you never see them, neither does the model), the click on **Send report to finance**
+   raises an approval card, and `/verify` needs a human: accept the take-over, read the code from
+   `http://127.0.0.1:4010/__test/verification-code`, type it into the live view, then press **I'm done**.
+4. Try the same login on `http://evil.test:4010/login`: the fill is refused (domain mismatch).
+
+`src/hub/src/integration.test.ts` runs exactly this scenario headless against the real stack.
+
+## Configuration
+
+All settings come from the environment (`src/config.ts` validates them; empty values count as unset).
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `AUTH_MODE` | `dev` | `dev` or `entra`. |
+| `PORT`, `HOST` | `8787`; `127.0.0.1` under `AUTH_MODE=dev`, `0.0.0.0` under `entra` | Listen address. Dev auth signs everybody in as one user, so the hub only listens on this machine unless `HOST` says otherwise (and warns when it does). |
+| `BOTDESK_HOME` | `%LOCALAPPDATA%\botdesk` (`$XDG_DATA_HOME/botdesk`) | Data directory (see below). |
+| `WEB_DIST` | `src/web/dist` | Built PWA, served at `/` (entry points `no-cache`, `assets/` immutable for a year). |
+| `PUBLIC_BASE_URL` | – | Public origin; in `entra` mode WebSocket handshakes must come from it (or the request host). |
+| `LOG_LEVEL` | `info` | pino level. Secrets are never logged; test mode is silent. |
+| `MODEL_MODE` | `foundry` if `FOUNDRY_ENDPOINT` is set, else `scripted` | `foundry` or `scripted`. |
+| `FOUNDRY_ENDPOINT`, `FOUNDRY_DEPLOYMENT` | – , `gpt-6-luna` | Responses API endpoint and deployment (Entra auth via `DefaultAzureCredential`). |
+| `COMPUTER_BACKEND` | `local-chromium` | `local-chromium`, `local-linux-desktop`, `aca-sandbox`, `aca-session`, `foundry-browser`, `w365-agents` or `mock`. A backend that is not configured answers `computer_unavailable` and names the missing settings. |
+| `COMPUTER_HEADLESS` | `true` | `false` opens a visible browser (local-chromium). |
+| `COMPUTER_LAUNCH_ARGS` | – | Extra Chromium switches: JSON array of strings, or `;`-separated. |
+| `COMPUTER_ALLOW_PRIVATE_HOSTS` | – | Hosts exempt from the private-range block, e.g. `127.0.0.1,*.test,localhost`. Also applied to the hub's own `web_fetch`. Demos only (a warning is logged in `entra` mode). |
+| `COMPUTER_IDLE_SUSPEND_MINUTES` | `LIMITS.computer.idleSuspendMinutes` | Suspend an unused computer after this long (0 disables). |
+| `WEB_SEARCH` | `duckduckgo` | `none` removes the `web_search` tool. Always off in test mode. |
+| `RUN_WORKLOG` | off | `true` adds a short work-log memory entry after runs that used tools. |
+| `STORE`, `COSMOS_ENDPOINT`, `COSMOS_DATABASE` | `sqlite`, –, `botdesk` | Document store. |
+| `KEYVAULT_URL`, `KEYVAULT_KEY_NAME` | – , `vault-kek` | Key-encryption key for the vault (otherwise a local key file under `BOTDESK_HOME/keys`). |
+| `STORAGE_ACCOUNT_URL` | – | Artifacts go to the `botdesk-artifacts` Blob container (Entra auth) instead of local files. |
+| `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_RESOURCE_GROUP`, `SANDBOX_IDENTITY_ID` | – | Set by the Azure deployment. `DefaultAzureCredential` reads `AZURE_CLIENT_ID` itself; the hub never passes a credential of its own. |
+| `HUB_OBJECT_ID` | – | Object ID of the hub identity (set by the Azure deployment). The sandbox port admits only this caller; when unset the hub reads it from the `oid` claim of its own Azure token. |
+| `SANDBOX_GROUP`, `SANDBOX_REGION`, `SANDBOX_IMAGE` | – | `aca-sandbox` (with the Azure and identity settings above). |
+| `SESSION_POOL_ENDPOINT` | – | `aca-session`. Its state is saved sealed to the `session-state` Blob container (or under `BOTDESK_HOME`). |
+| `PLAYWRIGHT_WORKSPACE_ID`, `PLAYWRIGHT_REGION`, `PLAYWRIGHT_SECRET_STORE_ID` | – | `foundry-browser` (Entra auth; the store ID is optional). |
+| `W365_POOL_ID`, `W365_SESSION_API`, `W365_TOKEN_SCOPE` | – | `w365-agents`. The session API's token scope is not published, so it must be set. |
+| `WSL_AUTO_SETUP`, `WSL_ENABLE_VNC`, `WSL_HEADLESS_BROWSER`, `WSL_PORT` | off, off, off, `18080` | `local-linux-desktop`: create the dedicated distro on first start (slow), noVNC on loopback, headless browser, server port. Run `scripts\wsl-setup.ps1` and `npm run build:computer` first. |
+| `MAIL_PROVIDER`, `MAIL_DOMAIN`, `VAPID_*` | `local`, `mail.botdesk.local`, – | Mail and push (hub-features). |
+
+Data directory layout: `botdesk.db` (sqlite store), `keys/` (local key), `computers/<userId>/` (browser profile + workspace),
+`artifacts/<userId>/<id>` (attachment bytes).
+
+## What is where
+
+| Area | Files |
+|---|---|
+| REST | `src/routes/*.ts`: `core` (me, settings, health), `bots`, `conversations` (messages, groups), `approvals`, `interactions` (secure forms, take-overs), `computer`, `vault`, `misc` (skills, notifications, audit). Zod bodies, errors `{error:{code,message}}`, ids of other users answer `404`. |
+| Plugins | `files.ts` (`GET /files/:id`), `screen-socket.ts` (`/ws/screens/:screenId`), `dev.ts` (`/api/dev/model-script`). `server.ts` adds `/ws` (events) and the static app. |
+| Services | `src/services/*`, registered under `SERVICE_KEYS` by `wiring.ts#registerCoreServices` (typed access: `core(hub)` from `services/registry.ts`). |
+| Agent ports | `src/ports/index.ts#buildAgentPorts(hub, userId)`: every port is bound to the user and refuses a `RunContext` of another user. |
+| Computers | `services/computers/`: `manager.ts` (lifecycle, leases, controller, viewers, idle suspend), `leased.ts` (pausable, restricted `Computer` a run sees), `factory.ts` (backend registry, `local-chromium`, `mock`), `backends.ts` (the other five backends), `state-store.ts` (sealed state for ephemeral computers), `frames.ts` (one frame subscription per screen). |
+| Runs | `services/runs/`: `service.ts` (scheduling, Stop now, redirect), `model.ts` (Foundry or scripted), `script.ts` (dev script format), `history.ts`. |
+
+### Hooks for other modules
+
+- Feature services (H2) register in `registerFeatureServices(ctx)` and may use any core service via `core(hub)`.
+  The agent's optional ports come from objects registered under `PORT_KEYS` (`'port:mail'`, `'port:routines'`,
+  `'port:connectors'`); `buildAgentPorts` includes each only when present. The `push` service, if registered, is called by
+  `notifications.notify`.
+- `SERVICE_KEYS.inputTap`: an object with `onHumanInput({ userId, screenId, event, computer })`, called for every accepted
+  human input event (teach by demonstration).
+- `registerBackendFactory(kind, factory)` (from `services/computers/factory.ts`) plugs a computer backend into every hub in
+  the process. `services/computers/backends.ts` registers the Azure and Windows backends that way. Import heavy SDKs lazily
+  inside the factory.
+- `modelFactory` (service key): a function returning the shared Foundry `ModelClient` for cheap one-shot calls; absent in
+  scripted mode.
+- `RunService.start({ origin, background, ... })` is the only way to run a bot. Background runs (routines, webhooks, mail,
+  other bots) queue behind a running run, never silently send mail, and their approvals expire after 30 minutes.
+
+## Chat, runs and the screen
+
+- **One active run per bot.** A user message while the bot works *redirects*: the run is aborted, the new run starts with the
+  earlier messages as history. **Stop now** (`POST /api/bots/:id/stop`) aborts it; "Stopped." is posted.
+- **Screens**: `${botId}:browser` per bot, one shared `desktop`. A screen has one exclusive lease (one task at a time;
+  `conflict` or a `waitMs` wait for others) and one controller: `agent`, `human` or `idle`. While the human controls the
+  screen the agent's `act`/`semantic`/`fillSecret` calls **wait** (abortable) instead of failing.
+- **Live view**: `/ws/screens/:screenId?mode=watch|control&fps=&quality=`. JSON `meta` first, then binary JPEG frames
+  (default 5 fps, max 15, one upstream subscription per screen), `control` when the controller changes, `ended`. Input is
+  applied only for a `control` viewer **and** while the hub's controller is `human`; everything else is dropped.
+- **Approvals**: pending cards with expiry timers (background cards 30 min); `always_allow` saves an Allow rule
+  (`source: 'always_allow'`, the oldest Allow rule is replaced at the 20-rule cap) and is only offered when the card allows it.
+- **Groups**: `@handle` (bot name without spaces, case-insensitive) and `@everyone` choose which members answer; with no
+  mention the first member does. Bot-to-bot messages are background runs with loop protection (chain depth 4, 10 messages
+  per minute per sender and per target).
+
+## Dev model script (scripted model only, `AUTH_MODE=dev`)
+
+`POST /api/dev/model-script` loads responses into the scripted model so tests and E2E runs are deterministic;
+`GET /api/dev/model-script` returns `{ remaining: { planner, cua, review, summarize, skill, default }, requests }`.
+
+```json
+{
+  "reset": true,
+  "queues": {
+    "planner": [
+      { "call": { "name": "use_computer", "args": { "task": "Sign in and send the report", "url": "http://acme.test:4010/login" } } },
+      { "text": "All done." }
+    ],
+    "cua": [
+      { "computer": { "actions": [ { "type": "click", "x": 640, "y": 248 } ] } },
+      { "call": { "name": "vault_fill", "args": { "field": "username" } } },
+      { "text": "DONE: signed in." }
+    ],
+    "review": [
+      { "json": { "decision": "ask", "warnings": ["send_message"], "matchedRuleIds": [], "reason": "Sending needs approval." } }
+    ]
+  }
+}
+```
+
+A queue label is the part of the runtime making the call: `planner`, `cua`, `review` (Auto Review verdicts), `summarize`,
+`skill`, or `default` (serves any label whose own queue is empty). Steps are consumed in order, one per model call. A step has
+exactly one of `text`, `call {name,args,callId?}`, `calls[]`, `computer {actions[], safetyChecks?, text?, callId?}`
+(wire format of the Foundry `computer` tool), `json` (a JSON document as text, e.g. a review verdict), `output[]` (raw
+Responses API items, optional `status`), `incomplete`, or `error`, plus an optional `delayMs` (0-60000). Without `reset`
+the steps are appended; at most 1000 steps per request. The format is documented next to its parser in
+`src/services/runs/script.ts`.
+
+## Security notes
+
+- **Secrets are write-only.** Vault values are envelope-encrypted (`ctx.crypto`, AAD `userId:itemId:field`) and never
+  returned by any endpoint, event, stored message, audit entry or log. Fills go through `Computer.fillSecret` with a `Secret`
+  and `allowedDomains` (default: the registrable domain of the login's site); a page on another domain is refused and the
+  result is handed back unchanged. One-time codes are generated in the hub from the stored seed.
+- **Secure forms** keep submitted values in memory only (TTL `LIMITS.secureForm.valueTtlMs`, dropped when the run ends);
+  `saveToVault` hands them to the vault. Outcomes carry field names only.
+- **Auto Review is enforced in code**: always-ask categories (messages, deletes, payments, security settings, uploads) need a
+  human even if the reviewer says "allow"; a failing reviewer means "ask".
+- **Isolation**: every document is partitioned by `userId`; another user's id answers `404`, never `403`. WebSocket handshakes
+  are origin-checked in `entra` mode. `/files/:id` is cookie-authenticated, per user, `nosniff`, sandboxed by CSP, and only
+  raster images and audio/video render inline.
+- **Edge hygiene**: callers without a session get `401` on existing routes before any request body is read; bodies are limited to 1 MiB except
+  the routes that take files (`RouteDef.bodyLimit`: messages with attachments, CSV import); every response carries
+  `X-Frame-Options: DENY`, `frame-ancestors 'none'`, `nosniff` and `Referrer-Policy: same-origin` unless a route sets its own.
+- **SSRF**: `web_fetch` (and the search provider) use `safeFetch`: http(s) only, no embedded credentials, the user's network
+  policy and private-range block checked on **every redirect hop** and again on the resolved address at connect time,
+  2 MB / 15 s / 5 redirects limits.
+- Proven by `src/security-invariants.test.ts` (leak scans over every REST response, event, stored document, log line and model
+  request; domain binding; approvals; background drafts; one task per screen; human input; user isolation) and the full-stack
+  `src/integration.test.ts`.
+
+## Tests
+
+```powershell
+npm run typecheck -w @botdesk/hub
+npx eslint src/hub
+npx vitest run src/hub
+```
+
+`src/test-harness.ts` builds a hub on in-memory stores with the `mock` backend (a `FakeComputer`), the scripted model and an
+`app.inject` helper (`createTestHub`, `makeRun`, `waitFor`, `collectEverything`, `expectNoSecrets`). `routes/coverage.test.ts`
+parses `ApiEndpoints` with the TypeScript compiler API and fails when a contract endpoint is not registered. The one
+real-browser test (`integration.test.ts`) uses a headless `LocalChromiumComputer` and the demo site.
+
+## Deployment notes
+
+- `npm run build:hub` bundles the hub to `dist/main.mjs` (`node dist/main.mjs`). `playwright` (pinned in
+  `@botdesk/computer-core`) stays external and must be installed next to the bundle, as must `jsdom`,
+  `@mozilla/readability` and `turndown` (loaded at runtime for readable-page extraction; without them `web_fetch` falls back
+  to a plain-text extractor).
+- Unvalidated against live services in this repository: the Azure Blob artifact store, Key Vault key provider, Cosmos store
+  and the DuckDuckGo HTML result parser (a layout change yields fewer results, not errors).

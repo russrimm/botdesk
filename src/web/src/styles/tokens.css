@@ -1,0 +1,161 @@
+/*
+ * BotDesk design tokens: "quiet studio". Warm paper surfaces, ink text, one teal accent.
+ * Every text/background pair below is checked for WCAG AA in src/styles/tokens.test.ts.
+ */
+:root {
+  color-scheme: light;
+
+  --paper: #f4efe6;
+  --paper-2: #ece6d9;
+  --surface: #fffdf9;
+  --surface-2: #f9f5ec;
+  --surface-3: #f1ebde;
+  --line: #e1d9ca;
+  --line-strong: #c9bfab;
+  /* Borders that identify controls (inputs, switches, the composer): 3:1 against every surface (WCAG 1.4.11). */
+  --control-line: #8b836f;
+
+  --ink: #1f1b15;
+  --ink-2: #4c463b;
+  --ink-3: #675f51;
+
+  --accent: #0a6f66;
+  --accent-hover: #07574f;
+  --accent-ink: #ffffff;
+  --accent-soft: #d8eee9;
+  --accent-soft-ink: #064a43;
+  --accent-line: #9fd2c9;
+
+  --danger: #b3261e;
+  --danger-ink: #ffffff;
+  --danger-soft: #fbe5e2;
+  --danger-soft-ink: #8c1c15;
+  --warn-soft: #fbedc9;
+  --warn-soft-ink: #6e4200;
+  --ok-soft: #dcf2e2;
+  --ok-soft-ink: #135a29;
+  --info-soft: #e0ebf9;
+  --info-soft-ink: #174a8c;
+
+  --human: #c4501c;
+  --human-ink: #ffffff;
+  --human-soft: #fbe6d9;
+  --human-soft-ink: #7a2f0a;
+
+  --shadow-sm: 0 1px 2px rgb(31 27 21 / 7%), 0 1px 1px rgb(31 27 21 / 4%);
+  --shadow-md: 0 8px 24px rgb(31 27 21 / 10%), 0 1px 3px rgb(31 27 21 / 6%);
+  --shadow-lg: 0 24px 60px rgb(31 27 21 / 22%);
+  --scrim: rgb(31 27 21 / 42%);
+
+  --radius-sm: 8px;
+  --radius: 12px;
+  --radius-lg: 18px;
+  --radius-pill: 999px;
+
+  --font-display: 'Iowan Old Style', 'Palatino Linotype', Palatino, 'Book Antiqua', 'Noto Serif', Georgia, serif;
+  --font-body: 'Avenir Next', 'Segoe UI Variable Text', 'Segoe UI', 'SF Pro Text', 'Helvetica Neue', 'Noto Sans', sans-serif;
+  --font-mono: ui-monospace, 'Cascadia Code', 'SF Mono', Menlo, Consolas, monospace;
+
+  --rail-w: 304px;
+  --panel-w: 420px;
+  --tabbar-h: 60px;
+  --header-h: 64px;
+
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  --paper: #14120e;
+  --paper-2: #0f0e0b;
+  --surface: #1d1a15;
+  --surface-2: #25211a;
+  --surface-3: #2d2820;
+  --line: #342f27;
+  --line-strong: #4b443a;
+  --control-line: #81796a;
+
+  --ink: #f3eee3;
+  --ink-2: #cdc5b5;
+  --ink-3: #a9a191;
+
+  --accent: #45c9ba;
+  --accent-hover: #6ad9cc;
+  --accent-ink: #04201c;
+  --accent-soft: #123b36;
+  --accent-soft-ink: #aef0e7;
+  --accent-line: #1f5d55;
+
+  --danger: #ff8f84;
+  --danger-ink: #2c0906;
+  --danger-soft: #3d1815;
+  --danger-soft-ink: #ffb8b0;
+  --warn-soft: #3b2c0a;
+  --warn-soft-ink: #f4cf84;
+  --ok-soft: #12321d;
+  --ok-soft-ink: #9fe3b4;
+  --info-soft: #14304f;
+  --info-soft-ink: #a9cdf5;
+
+  --human: #ff9a63;
+  --human-ink: #2a1204;
+  --human-soft: #3e2111;
+  --human-soft-ink: #ffc7a3;
+
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 40%);
+  --shadow-md: 0 8px 24px rgb(0 0 0 / 40%), 0 1px 3px rgb(0 0 0 / 40%);
+  --shadow-lg: 0 24px 60px rgb(0 0 0 / 60%);
+  --scrim: rgb(0 0 0 / 62%);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='system'] {
+    color-scheme: dark;
+
+    --paper: #14120e;
+    --paper-2: #0f0e0b;
+    --surface: #1d1a15;
+    --surface-2: #25211a;
+    --surface-3: #2d2820;
+    --line: #342f27;
+    --line-strong: #4b443a;
+    --control-line: #81796a;
+
+    --ink: #f3eee3;
+    --ink-2: #cdc5b5;
+    --ink-3: #a9a191;
+
+    --accent: #45c9ba;
+    --accent-hover: #6ad9cc;
+    --accent-ink: #04201c;
+    --accent-soft: #123b36;
+    --accent-soft-ink: #aef0e7;
+    --accent-line: #1f5d55;
+
+    --danger: #ff8f84;
+    --danger-ink: #2c0906;
+    --danger-soft: #3d1815;
+    --danger-soft-ink: #ffb8b0;
+    --warn-soft: #3b2c0a;
+    --warn-soft-ink: #f4cf84;
+    --ok-soft: #12321d;
+    --ok-soft-ink: #9fe3b4;
+    --info-soft: #14304f;
+    --info-soft-ink: #a9cdf5;
+
+    --human: #ff9a63;
+    --human-ink: #2a1204;
+    --human-soft: #3e2111;
+    --human-soft-ink: #ffc7a3;
+
+    --shadow-sm: 0 1px 2px rgb(0 0 0 / 40%);
+    --shadow-md: 0 8px 24px rgb(0 0 0 / 40%), 0 1px 3px rgb(0 0 0 / 40%);
+    --shadow-lg: 0 24px 60px rgb(0 0 0 / 60%);
+    --scrim: rgb(0 0 0 / 62%);
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "name": "@botdesk/computer-core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Computer backends: in-process Chromium, secure fill, semantic snapshot, network policy, remote client",
+  "exports": {
+    ".": "./src/index.ts",
+    "./testing": "./src/testing/index.ts",
+    "./remote": "./src/remote/index.ts",
+    "./provisioners": "./src/provisioners/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@azure/containerapps-sandbox": "^2.0.0-beta.1",
+    "@azure/identity": "^4.14.1",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@mozilla/readability": "^0.6.0",
+    "jsdom": "^31.0.1",
+    "playwright": "1.65.1",
+    "tldts": "^7.6.3",
+    "turndown": "^7.2.5",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/jsdom": "^30.0.0",
+    "@types/turndown": "^5.0.6"
+  }
+}

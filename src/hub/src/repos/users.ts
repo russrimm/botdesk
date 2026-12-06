@@ -1,0 +1,71 @@
+import { DEFAULT_NETWORK_POLICY, newId, nowIso, type User, type UserSettings } from '@botdesk/shared';
+import type { Principal } from '../auth';
+import type { HubConfig } from '../config';
+import type { DocStore } from '../store/doc-store';
+
+export const COLLECTIONS = {
+  users: 'users',
+  settings: 'settings',
+} as const;
+
+/** Users and per-user settings. Other repositories follow the same pattern over `DocStore`. */
+export class UsersRepo {
+  readonly #cache = new Map<string, User>();
+
+  constructor(
+    private readonly store: DocStore,
+    private readonly config: HubConfig,
+  ) {}
+
+  async ensureUser(principal: Principal): Promise<User> {
+    const cached = this.#cache.get(principal.externalId);
+    if (cached) return cached;
+    const [existing] = await this.store.list<User>(COLLECTIONS.users, {
+      where: { externalId: principal.externalId },
+      limit: 1,
+    });
+    const user =
+      existing ??
+      (await this.store.put<User>(COLLECTIONS.users, {
+        id: newId('usr'),
+        externalId: principal.externalId,
+        name: principal.name,
+        ...(principal.email ? { email: principal.email } : {}),
+        createdAt: nowIso(),
+      }));
+    this.#cache.set(principal.externalId, user);
+    return user;
+  }
+
+  async get(userId: string): Promise<User | undefined> {
+    return this.store.get<User>(COLLECTIONS.users, userId);
+  }
+
+  defaults(): UserSettings {
+    return {
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+      autoReview: true,
+      localExecution: 'ask',
+      notifications: true,
+      defaultBackend: this.config.backend,
+      networkPolicy: { ...DEFAULT_NETWORK_POLICY },
+      facts: {},
+    };
+  }
+
+  async getSettings(userId: string): Promise<UserSettings> {
+    const stored = await this.store.get<UserSettings & { id: string; userId?: string }>(
+      COLLECTIONS.settings,
+      userId,
+    );
+    if (!stored) return this.defaults();
+    const { id: _id, userId: _userId, ...rest } = stored;
+    return { ...this.defaults(), ...rest };
+  }
+
+  async updateSettings(userId: string, patch: Partial<UserSettings>): Promise<UserSettings> {
+    const next = { ...(await this.getSettings(userId)), ...patch };
+    await this.store.put(COLLECTIONS.settings, { id: userId, userId, ...next });
+    return next;
+  }
+}

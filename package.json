@@ -1,0 +1,39 @@
+{
+  "name": "botdesk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "BotDesk: a reference implementation of persistent-computer AI bots (Grok Bot feature parity) on Azure",
+  "type": "module",
+  "workspaces": [
+    "src/*",
+    "tests/*"
+  ],
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "dev": "npm run dev -w @botdesk/hub",
+    "build": "npm run build:web && npm run build:hub",
+    "build:web": "npm run build -w @botdesk/web",
+    "build:hub": "node scripts/build-hub.mjs",
+    "build:computer": "node scripts/build-computer-server.mjs",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "e2e": "npm run test -w @botdesk/e2e",
+    "format": "prettier --write ."
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^26.6.11",
+    "esbuild": "^0.28.2",
+    "eslint": "^10.16.0",
+    "prettier": "^4.0.0-alpha.13",
+    "tsx": "^4.23.15",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.2"
+  }
+}

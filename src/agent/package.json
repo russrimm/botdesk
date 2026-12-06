@@ -1,0 +1,20 @@
+{
+  "name": "@botdesk/agent",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Bot runtime: computer-use loop (Foundry Responses computer tool), planner, tools, Auto Review, memory, skills",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "live-smoke": "tsx scripts/live-smoke.ts"
+  },
+  "dependencies": {
+    "@azure/identity": "^4.14.1",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "openai": "^7.65.0",
+    "zod": "^4.6.7"
+  }
+}

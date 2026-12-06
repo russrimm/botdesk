@@ -1,0 +1,44 @@
+# Build context filter for the repo-root Docker builds (hub image via azd remote build, computer image via az acr build).
+# Keep every workspace manifest (package.json, tsconfig.json) so `npm ci` sees the same workspaces as package-lock.json.
+
+# Dependencies and build output are produced inside the image. `node_modules` is listed without the `**/` prefix as well:
+# Docker treats `**/node_modules` as matching the root too, but `az acr build` does not, and then uploads about 90 MB of
+# dependencies (a stalled build on a slow link) instead of the 8 MB context.
+node_modules
+**/node_modules
+src/hub/dist
+src/web/dist
+
+# VCS, editors, local state and secrets
+.git
+.github
+.vscode
+.idea
+.azure
+.copilot-azure
+.botdesk
+.env
+.env.*
+**/*.log
+**/*.tsbuildinfo
+.npm.lock
+**/.scratch
+**/.tmp
+**/.cache
+**/.vite
+
+# Test output and test sources (not needed to build or run)
+**/coverage
+**/test-results
+**/playwright-report
+**/*.test.ts
+**/*.test.tsx
+**/*.spec.ts
+**/*.spec.tsx
+tests/**/*.ts
+tests/**/*.tsx
+
+# Docs and infrastructure
+docs
+infra
+azure.yaml

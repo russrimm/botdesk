@@ -1,0 +1,14 @@
+{
+  "name": "@botdesk/e2e",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Playwright end-to-end tests for the BotDesk UI against a local hub + demo site",
+  "scripts": {
+    "test": "playwright test",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1"
+  }
+}

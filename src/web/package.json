@@ -1,0 +1,35 @@
+{
+  "name": "@botdesk/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "BotDesk PWA client",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.mock.json --noEmit",
+    "mock": "tsx mock/server.ts",
+    "icons": "tsx scripts/gen-icons.ts",
+    "shots": "tsx scripts/shots.ts",
+    "sw-check": "tsx scripts/sw-check.ts"
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.13",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@types/ws": "^8.18.2",
+    "@vitejs/plugin-react": "^6.3.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "jsdom": "^31.0.1",
+    "vite": "^8.4.0",
+    "vite-plugin-pwa": "^2.0.0",
+    "ws": "^8.23.1"
+  }
+}

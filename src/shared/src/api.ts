@@ -1,0 +1,308 @@
+/**
+ * REST contract. Every endpoint is `"<METHOD> <path>"` with `:params` in the path.
+ *  - `req`   JSON body
+ *  - `query` query-string parameters (all optional strings on the wire)
+ *  - `res`   JSON response body
+ * The hub implements each key; the web client calls them through a typed helper.
+ * All `/api/*` routes require the signed-in user (Entra via Container Apps auth, or the dev user).
+ */
+import type { BackendKind, NetworkPolicy } from './computer';
+import type {
+  AppNotification,
+  Approval,
+  ApprovalDecision,
+  ApprovalStatus,
+  AuditEvent,
+  Bot,
+  BotAvatar,
+  CatalogEntry,
+  ComputerRecord,
+  Connector,
+  Draft,
+  Group,
+  MailAddress,
+  MailMessage,
+  MemoryEntry,
+  MemoryKind,
+  Message,
+  Recording,
+  Routine,
+  RoutineRun,
+  RoutineTrigger,
+  Rule,
+  ScreenState,
+  SecureFormRequest,
+  Skill,
+  Suggestion,
+  Takeover,
+  User,
+  UserSettings,
+  VaultItemInput,
+  VaultItemMeta,
+  VaultItemPatch,
+} from './domain';
+import type { Id } from './ids';
+
+export interface Ok {
+  ok: true;
+}
+
+export interface Paged<T> {
+  items: T[];
+  /** Pass back as `before` to fetch the next (older) page. */
+  nextCursor?: string;
+}
+
+export interface CreateBotRequest {
+  name: string;
+  job?: string;
+  label?: string;
+  avatar?: Partial<BotAvatar>;
+}
+
+export interface UpdateBotRequest {
+  name?: string;
+  label?: string;
+  job?: string;
+  avatar?: Partial<BotAvatar>;
+  pinned?: boolean;
+  section?: string | null;
+  hidden?: boolean;
+  notifications?: boolean;
+  draftsFirst?: boolean;
+  enabledSkillIds?: Id[];
+}
+
+export interface SendMessageRequest {
+  text: string;
+  attachments?: { name: string; mime: string; dataBase64: string }[];
+  replyToId?: Id;
+}
+
+export interface ComputerSnapshot {
+  computer: ComputerRecord;
+  screens: ScreenState[];
+}
+
+export interface RuleInput {
+  text: string;
+  effect: 'ask' | 'allow';
+}
+
+export interface RoutineInput {
+  botId: Id;
+  name: string;
+  instruction: string;
+  skillIds?: Id[];
+  triggers: RoutineTrigger[];
+}
+
+export interface SkillInput {
+  name: string;
+  description: string;
+  instructions: string;
+}
+
+export interface CustomConnectorInput {
+  name: string;
+  kind: 'mcp-remote' | 'mcp-command';
+  url?: string;
+  /** Header name -> value. Values are stored server-side and never returned. */
+  headers?: Record<string, string>;
+  oauth?: { clientId?: string; clientSecret?: string };
+  command?: { command: string; args: string[] };
+}
+
+export interface CsvImportResult {
+  imported: number;
+  skipped: number;
+  errors: { row: number; error: string }[];
+}
+
+export interface PushSubscriptionInput {
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
+}
+
+export interface HealthResponse {
+  status: 'ok';
+  version: string;
+  devMode: boolean;
+  backend: BackendKind;
+  model: { configured: boolean; deployment?: string; mode: 'foundry' | 'scripted' };
+}
+
+export interface ApiEndpoints {
+  // -- platform ---------------------------------------------------------------
+  'GET /api/health': { res: HealthResponse };
+  'GET /api/me': { res: { user: User; settings: UserSettings; mail: MailAddress | null } };
+  'PATCH /api/settings': { req: Partial<UserSettings>; res: { settings: UserSettings } };
+
+  // -- bots & memory ----------------------------------------------------------
+  'GET /api/bots': { res: { bots: Bot[] } };
+  'POST /api/bots': { req: CreateBotRequest; res: { bot: Bot } };
+  'PATCH /api/bots/:botId': { req: UpdateBotRequest; res: { bot: Bot } };
+  'DELETE /api/bots/:botId': { res: Ok };
+  'POST /api/bots/:botId/make-primary': { res: { bot: Bot } };
+  'POST /api/bots/:botId/duplicate': { res: { bot: Bot } };
+  'GET /api/bots/:botId/memory': { res: { entries: MemoryEntry[] } };
+  'POST /api/bots/:botId/memory': { req: { kind: MemoryKind; text: string }; res: { entry: MemoryEntry } };
+  'DELETE /api/memory/:entryId': { res: Ok };
+
+  // -- conversations ----------------------------------------------------------
+  'GET /api/bots/:botId/messages': {
+    query: { before?: string; limit?: string };
+    res: Paged<Message>;
+  };
+  'POST /api/bots/:botId/messages': { req: SendMessageRequest; res: { message: Message } };
+  /** Stop the bot's current run ("Stop now"). Does not undo completed actions. */
+  'POST /api/bots/:botId/stop': { res: Ok };
+  'POST /api/messages/:messageId/reactions': { req: { emoji: string }; res: { message: Message } };
+
+  // -- groups -----------------------------------------------------------------
+  'GET /api/groups': { res: { groups: Group[] } };
+  'POST /api/groups': { req: { name: string; botIds: Id[] }; res: { group: Group } };
+  'PATCH /api/groups/:groupId': { req: { name?: string; botIds?: Id[] }; res: { group: Group } };
+  'DELETE /api/groups/:groupId': { res: Ok };
+  'GET /api/groups/:groupId/messages': {
+    query: { before?: string; limit?: string };
+    res: Paged<Message>;
+  };
+  /** `@botName` / `@everyone` mentions in `text` decide which bots respond. */
+  'POST /api/groups/:groupId/messages': { req: SendMessageRequest; res: { message: Message } };
+
+  // -- approvals & rules ------------------------------------------------------
+  'GET /api/approvals': { query: { status?: ApprovalStatus }; res: { approvals: Approval[] } };
+  'POST /api/approvals/:approvalId/decision': {
+    req: { decision: ApprovalDecision };
+    res: { approval: Approval };
+  };
+  'GET /api/rules': { res: { rules: Rule[] } };
+  'POST /api/rules': { req: RuleInput; res: { rule: Rule } };
+  'PATCH /api/rules/:ruleId': { req: Partial<RuleInput>; res: { rule: Rule } };
+  'DELETE /api/rules/:ruleId': { res: Ok };
+
+  // -- secure forms -----------------------------------------------------------
+  'GET /api/secure-forms/:formId': { res: { form: SecureFormRequest } };
+  /** Values go straight into the page; they are never shown to the bot. */
+  'POST /api/secure-forms/:formId/submit': {
+    req: { values: Record<string, string>; saveToVault?: boolean };
+    res: { form: SecureFormRequest };
+  };
+  'POST /api/secure-forms/:formId/cancel': { res: { form: SecureFormRequest } };
+
+  // -- take-over --------------------------------------------------------------
+  'GET /api/takeovers': { query: { status?: string }; res: { takeovers: Takeover[] } };
+  /** Human accepts a bot's take-over request and gets control of the screen. */
+  'POST /api/takeovers/:takeoverId/accept': { res: { takeover: Takeover } };
+  /** "I'm done": the bot continues. */
+  'POST /api/takeovers/:takeoverId/done': { req: { note?: string }; res: { takeover: Takeover } };
+  'POST /api/takeovers/:takeoverId/cancel': { res: { takeover: Takeover } };
+  /** Proactive "Take control" with no bot request. */
+  'POST /api/screens/:screenId/take-control': { res: { screen: ScreenState } };
+  'POST /api/screens/:screenId/release-control': { res: { screen: ScreenState } };
+
+  // -- computer ---------------------------------------------------------------
+  'GET /api/computer': { res: ComputerSnapshot };
+  'POST /api/computer/start': { res: ComputerSnapshot };
+  'POST /api/computer/stop': { req: { suspend?: boolean }; res: ComputerSnapshot };
+  /** Rebuild from the last durable copy (running work is interrupted). */
+  'POST /api/computer/recover': { res: ComputerSnapshot };
+  /** Fresh computer from the last saved data (installed packages are dropped). */
+  'POST /api/computer/reset': { res: ComputerSnapshot };
+  'PUT /api/computer/network-policy': { req: NetworkPolicy; res: { networkPolicy: NetworkPolicy } };
+  'PUT /api/computer/backend': { req: { backend: BackendKind }; res: ComputerSnapshot };
+
+  // -- vault ------------------------------------------------------------------
+  'GET /api/vault': { res: { items: VaultItemMeta[] } };
+  'POST /api/vault': { req: VaultItemInput; res: { item: VaultItemMeta } };
+  'PATCH /api/vault/:itemId': { req: VaultItemPatch; res: { item: VaultItemMeta } };
+  'DELETE /api/vault/:itemId': { res: Ok };
+  'POST /api/vault/import-csv': { req: { csv: string; source?: string }; res: CsvImportResult };
+
+  // -- skills -----------------------------------------------------------------
+  'GET /api/skills': { res: { skills: Skill[] } };
+  'POST /api/skills': { req: SkillInput; res: { skill: Skill } };
+  'PATCH /api/skills/:skillId': { req: Partial<SkillInput> & { draft?: boolean }; res: { skill: Skill } };
+  'DELETE /api/skills/:skillId': { res: Ok };
+
+  // -- routines ---------------------------------------------------------------
+  'GET /api/routines': { query: { botId?: string }; res: { routines: Routine[] } };
+  'POST /api/routines': { req: RoutineInput; res: { routine: Routine } };
+  'PATCH /api/routines/:routineId': { req: Partial<RoutineInput>; res: { routine: Routine } };
+  'DELETE /api/routines/:routineId': { res: Ok };
+  'POST /api/routines/:routineId/pause': { res: { routine: Routine } };
+  'POST /api/routines/:routineId/resume': { res: { routine: Routine } };
+  /** Performs real work: use safe inputs. */
+  'POST /api/routines/:routineId/test': { res: { run: RoutineRun } };
+  'GET /api/routines/:routineId/runs': { res: { runs: RoutineRun[] } };
+  /** Webhook endpoint info; the key is shown only when (re)generated. */
+  'GET /api/routines/:routineId/webhook': { res: { url: string; hasKey: boolean } };
+  'POST /api/routines/:routineId/webhook/rotate': { res: { url: string; key: string } };
+  'GET /api/suggestions': { res: { suggestions: Suggestion[] } };
+  'POST /api/suggestions/:suggestionId/accept': { res: { suggestion: Suggestion } };
+  'POST /api/suggestions/:suggestionId/dismiss': { res: { suggestion: Suggestion } };
+
+  // -- teach by demonstration -------------------------------------------------
+  'POST /api/bots/:botId/teach/start': {
+    req: { description: string };
+    res: { recording: Recording; screen: ScreenState };
+  };
+  'POST /api/teach/:recordingId/stop': { res: { recording: Recording; skill?: Skill } };
+
+  // -- connectors -------------------------------------------------------------
+  'GET /api/connectors/catalog': { res: { entries: CatalogEntry[] } };
+  'GET /api/connectors': { res: { connectors: Connector[] } };
+  'POST /api/connectors/install': { req: { catalogId: string }; res: { connector: Connector } };
+  'POST /api/connectors': { req: CustomConnectorInput; res: { connector: Connector } };
+  'DELETE /api/connectors/:connectorId': { res: Ok };
+  'POST /api/connectors/:connectorId/auth/start': { res: { authUrl: string } };
+  'POST /api/connectors/:connectorId/accounts': { req: { label: string }; res: { connector: Connector } };
+  'POST /api/connectors/:connectorId/refresh': { res: { connector: Connector } };
+
+  // -- mail & drafts ----------------------------------------------------------
+  'GET /api/mail/address': { res: { address: MailAddress | null } };
+  /** Claim the user's single bot address (name rules + reserved words enforced). */
+  'POST /api/mail/address': { req: { name: string }; res: { address: MailAddress } };
+  'GET /api/mail/messages': { query: { limit?: string }; res: { messages: MailMessage[] } };
+  /** Dev only: simulate inbound mail when no real mailbox is connected. */
+  'POST /api/dev/mail/inbound': {
+    req: { from: string; to?: string; subject: string; text: string; authenticated?: boolean };
+    res: { message: MailMessage };
+  };
+  'GET /api/drafts': { query: { status?: string }; res: { drafts: Draft[] } };
+  'PATCH /api/drafts/:draftId': {
+    req: Partial<Pick<Draft, 'to' | 'cc' | 'subject' | 'body'>>;
+    res: { draft: Draft };
+  };
+  'POST /api/drafts/:draftId/send': { res: { draft: Draft } };
+  'POST /api/drafts/:draftId/discard': { res: { draft: Draft } };
+
+  // -- notifications & push ---------------------------------------------------
+  'GET /api/notifications': { res: { notifications: AppNotification[] } };
+  'POST /api/notifications/:notificationId/read': { res: Ok };
+  'GET /api/push/vapid-key': { res: { publicKey: string | null } };
+  'POST /api/push/subscribe': { req: PushSubscriptionInput; res: Ok };
+
+  // -- audit ------------------------------------------------------------------
+  'GET /api/audit': { query: { limit?: string; botId?: string }; res: { events: AuditEvent[] } };
+}
+
+export type Endpoint = keyof ApiEndpoints;
+export type ReqOf<K extends Endpoint> = ApiEndpoints[K] extends { req: infer R } ? R : undefined;
+export type QueryOf<K extends Endpoint> = ApiEndpoints[K] extends { query: infer Q } ? Q : undefined;
+export type ResOf<K extends Endpoint> = ApiEndpoints[K]['res'];
+
+/** Split `"GET /api/bots/:botId"` into method + path. */
+export function parseEndpoint(endpoint: string): { method: string; path: string } {
+  const space = endpoint.indexOf(' ');
+  return { method: endpoint.slice(0, space), path: endpoint.slice(space + 1) };
+}
+
+/**
+ * Non-`/api` endpoints:
+ *   POST /hooks/:routineId   Authorization: Bearer <routine webhook key>   body: any JSON  -> 202 { accepted: true, runId }
+ *   GET  /api/connectors/oauth/callback?code&state  (browser redirect target)
+ *   GET  /files/:id                                   attachment / thumbnail download (signed, per-user)
+ */
+export const WEBHOOK_PATH_PREFIX = '/hooks/';

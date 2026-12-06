@@ -1,0 +1,137 @@
+/**
+ * Readers for Windows 365 for Agents tool results. Most tools return text; when that text holds JSON it is parsed. Image
+ * tools (`take_screenshot`, `zoom_region`, `browser_screenshot`) return MCP image content blocks.
+ */
+import { W365Error } from './errors';
+import type { ToolResult } from './types';
+import { bytesFromBase64, clip, isRecord, sniffImageMime } from './util';
+
+export function textOf(result: ToolResult): string {
+  return result.content
+    .map((part) => (part.type === 'text' && typeof part['text'] === 'string' ? part['text'] : ''))
+    .filter((text) => text !== '')
+    .join('\n');
+}
+
+export function imageOf(result: ToolResult): { data: Uint8Array; mime: 'image/png' | 'image/jpeg' } | undefined {
+  for (const part of result.content) {
+    if (part.type !== 'image') continue;
+    const encoded = part['data'];
+    if (typeof encoded !== 'string' || encoded === '') continue;
+    const data = bytesFromBase64(encoded);
+    return { data, mime: sniffImageMime(data, typeof part['mimeType'] === 'string' ? part['mimeType'] : undefined) };
+  }
+  return undefined;
+}
+
+function stripFence(text: string): string {
+  const fenced = /^```[a-z]*\s*\n([\s\S]*?)\n?```\s*$/i.exec(text.trim());
+  return (fenced?.[1] ?? text).trim();
+}
+
+/** The JSON value a tool returned (structured content or JSON text); a JSON string that holds JSON is unwrapped once. */
+export function jsonOf(result: ToolResult): unknown {
+  if (result.structuredContent) {
+    const keys = Object.keys(result.structuredContent);
+    const only = keys.length === 1 ? keys[0] : undefined;
+    return only !== undefined && ['result', 'value', 'data'].includes(only) ? result.structuredContent[only] : result.structuredContent;
+  }
+  const text = stripFence(textOf(result));
+  if (text === '') return undefined;
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    if (typeof parsed === 'string' && /^\s*[[{]/.test(parsed)) {
+      try {
+        return JSON.parse(parsed) as unknown;
+      } catch {
+        return parsed;
+      }
+    }
+    return parsed;
+  } catch {
+    return undefined;
+  }
+}
+
+export function recordOf(result: ToolResult): Record<string, unknown> | undefined {
+  const value = jsonOf(result);
+  return isRecord(value) ? value : undefined;
+}
+
+/** `get_screen_size` -> `{width, height}` (JSON, or text such as `1920x1080`). */
+export function parseScreenSize(result: ToolResult): { width: number; height: number } | undefined {
+  const value = jsonOf(result);
+  if (isRecord(value)) {
+    const { width, height } = value;
+    if (typeof width === 'number' && typeof height === 'number' && width > 0 && height > 0) return { width, height };
+  }
+  const match = /(\d{3,5})\s*[x×,]\s*(\d{3,5})/.exec(textOf(result));
+  return match ? { width: Number(match[1]), height: Number(match[2]) } : undefined;
+}
+
+export interface DesktopTab {
+  index: number;
+  /** Present when the server addresses tabs by id (`tabId`). */
+  id: string | undefined;
+  url: string;
+  title: string;
+}
+
+/** `browser_list_tabs` -> tabs. Entries carry `index` (Learn) or `tabId` (GitHub); neither source documents an active flag. */
+export function parseTabs(result: ToolResult): DesktopTab[] | undefined {
+  const value = jsonOf(result);
+  const list = Array.isArray(value) ? value : isRecord(value) && Array.isArray(value['tabs']) ? value['tabs'] : undefined;
+  if (!list) return undefined;
+  const tabs: DesktopTab[] = [];
+  list.forEach((item, position) => {
+    if (!isRecord(item)) return;
+    const id = item['tabId'] ?? item['id'];
+    tabs.push({
+      index: typeof item['index'] === 'number' ? item['index'] : position,
+      id: typeof id === 'string' || typeof id === 'number' ? String(id) : undefined,
+      url: typeof item['url'] === 'string' ? item['url'] : '',
+      title: typeof item['title'] === 'string' ? item['title'] : '',
+    });
+  });
+  return tabs;
+}
+
+export interface ShellResult {
+  stdout: string;
+  stderr: string;
+  exitCode: number;
+  success: boolean;
+  timedOut: boolean;
+}
+
+/** `execute_shell_command` / `execute_python_code` -> `{stdout, stderr, exitCode, success, timedOut}`. */
+export function parseShellResult(result: ToolResult): ShellResult {
+  const record = recordOf(result);
+  if (!record) {
+    return { stdout: textOf(result), stderr: '', exitCode: result.isError ? 1 : 0, success: !result.isError, timedOut: false };
+  }
+  const exitCode = typeof record['exitCode'] === 'number' ? record['exitCode'] : record['success'] === false ? 1 : 0;
+  return {
+    stdout: typeof record['stdout'] === 'string' ? record['stdout'] : '',
+    stderr: typeof record['stderr'] === 'string' ? record['stderr'] : '',
+    exitCode,
+    success: record['success'] === undefined ? exitCode === 0 : record['success'] === true,
+    timedOut: record['timedOut'] === true,
+  };
+}
+
+const STALE_SNAPSHOT = /(snapshot|ref)\b.*\b(expired|stale|unknown|not found|no longer)|\b(expired|stale)\b.*\b(snapshot|ref)\b/i;
+
+/** The error for a tool result with `isError: true`. Messages are clipped; they never include the call's arguments. */
+export function toolFailure(tool: string, result: ToolResult): W365Error {
+  const text = textOf(result).trim();
+  const stale = STALE_SNAPSHOT.test(text);
+  const message = stale ? 'The element ref expired. Take a new snapshot and use a ref from it.' : text || `${tool} failed`;
+  return new W365Error(message, { kind: 'rejected', tool, executed: 'maybe' });
+}
+
+/** `browser_eval_js` reports script failures as text starting with `JavaScript error:`. */
+export function assertNoScriptError(tool: string, result: ToolResult): void {
+  const text = textOf(result);
+  if (/^\s*JavaScript error:/i.test(text)) throw new W365Error(clip(text, 160), { kind: 'rejected', tool, executed: 'maybe' });
+}

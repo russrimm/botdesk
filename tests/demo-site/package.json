@@ -1,0 +1,17 @@
+{
+  "name": "@botdesk/demo-site",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local fixture site for tests: username/password + TOTP login, consequential actions, manual-step page",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "start": "tsx src/main.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "fastify": "^5.12.8"
+  }
+}
