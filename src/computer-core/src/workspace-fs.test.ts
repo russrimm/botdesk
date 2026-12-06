@@ -52,7 +52,14 @@ describe('WorkspaceFs', () => {
     expect(decode(await files.read(path.join(root, 'abs.txt')))).toBe('inside');
   });
 
-  it.each(['../sibling.txt', 'a/../../sibling.txt', '..', '../outside/secret.txt', '..\\sibling.txt'])(
+  it.each([
+    '../sibling.txt',
+    'a/../../sibling.txt',
+    '..',
+    '../outside/secret.txt',
+    // A backslash separates path segments only on Windows; on POSIX it is an ordinary file name character.
+    ...(process.platform === 'win32' ? ['..\\sibling.txt'] : []),
+  ])(
     'rejects traversal: %s',
     async (p) => {
       await expect(files.read(p)).rejects.toMatchObject({ code: 'forbidden' });

@@ -19,7 +19,7 @@ import { FakeDesktopDriver } from './desktop/fake-driver';
 import { createHost } from './host';
 import type { LinuxDesktopComputer } from './linux-desktop-computer';
 import { createComputerServer } from './server';
-import { makeTempDir, removeDir } from './test-support';
+import { dirEnv, makeTempDir, removeDir } from './test-support';
 
 const APP_TOKEN = 'app-token-not-a-real-secret';
 const BEARER = 'entra-or-pool-token';
@@ -43,7 +43,7 @@ afterEach(async () => {
 
 async function startServer(token: string | undefined): Promise<RunningServer> {
   const dir = await makeTempDir('prov-');
-  const config = loadConfig({ DATA_DIR: dir, COMPUTER_PORT: '0', COMPUTER_HOST: '127.0.0.1', DESKTOP_ENABLED: '1', ...(token ? { COMPUTER_TOKEN: token } : {}) });
+  const config = loadConfig({ ...dirEnv(dir), COMPUTER_PORT: '0', COMPUTER_HOST: '127.0.0.1', DESKTOP_ENABLED: '1', ...(token ? { COMPUTER_TOKEN: token } : {}) });
   const computer = createHost(config, { browser: new FakeComputer({ id: 'fake-browser', startUrl: 'https://example.com/' }), desktopDriver: new FakeDesktopDriver(), desktopSettleMs: 0 });
   const app = await createComputerServer({ computer, token });
   await app.listen({ port: 0, host: '127.0.0.1' });

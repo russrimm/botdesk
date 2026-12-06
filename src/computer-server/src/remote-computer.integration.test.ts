@@ -20,7 +20,7 @@ import { FakeDesktopDriver } from './desktop/fake-driver';
 import { createHost } from './host';
 import type { LinuxDesktopComputer } from './linux-desktop-computer';
 import { createComputerServer } from './server';
-import { makeTempDir, removeDir, waitFor } from './test-support';
+import { dirEnv, makeTempDir, removeDir, waitFor } from './test-support';
 
 const TOKEN = 'integration-token-not-a-real-secret';
 const CANARY = 'CANARY-remote-5d2e-do-not-leak';
@@ -91,7 +91,7 @@ interface StackOptions {
 async function startStack(options: StackOptions = {}): Promise<Stack> {
   const site = options.site ?? (await startDemoSite());
   const dir = await makeTempDir('it-');
-  const config = loadConfig({ DATA_DIR: dir, COMPUTER_PORT: '0', COMPUTER_HOST: '127.0.0.1', COMPUTER_TOKEN: TOKEN, BROWSER_HEADLESS: '1', DESKTOP_ENABLED: '1' });
+  const config = loadConfig({ ...dirEnv(dir), COMPUTER_PORT: '0', COMPUTER_HOST: '127.0.0.1', COMPUTER_TOKEN: TOKEN, BROWSER_HEADLESS: '1', DESKTOP_ENABLED: '1' });
   const browser = new LocalChromiumComputer({
     id: 'it-browser',
     dataDir: dir,
