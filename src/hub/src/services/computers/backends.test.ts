@@ -1,9 +1,9 @@
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { persistAroundSession } from '@botdesk/computer-core';
+import { persistAroundSession, TOKEN_EXCHANGE_SCOPE, W365Error, gatewayUrlFor } from '@botdesk/computer-core';
 import { FakeComputer } from '@botdesk/computer-core/testing';
-import { DEFAULT_NETWORK_POLICY, type BackendKind, type Computer, type NetworkPolicy } from '@botdesk/shared';
+import { BotdeskError, DEFAULT_NETWORK_POLICY, type BackendKind, type Computer, type NetworkPolicy } from '@botdesk/shared';
 import type { HubConfig } from '../../config';
 import type { HubContext } from '../../context';
 import { SESSION_CHECKPOINT_MS, objectIdFromToken, registerRemoteBackends, withPersistence, type BackendDeps } from './backends';
@@ -21,12 +21,17 @@ interface Captured {
   foundry?: Record<string, unknown>;
   w365?: Record<string, unknown>;
   cachedToken?: { scope: string }[];
+  agentTokens: Record<string, unknown>[];
+  invalidated: (string | undefined)[];
+  discovered: string[];
   armTokenCalls: string[];
+  /** Makes the next `W365Computer.start()` calls fail. */
+  startFails?: boolean;
   sessionComputer?: FakeComputer;
 }
 
-function fakeDeps(over: { token?: string } = {}): { deps: BackendDeps; seen: Captured } {
-  const seen: Captured = { cachedToken: [], armTokenCalls: [] };
+function fakeDeps(over: { token?: string; discovery?: { fail: boolean } } = {}): { deps: BackendDeps; seen: Captured } {
+  const seen: Captured = { cachedToken: [], agentTokens: [], invalidated: [], discovered: [], armTokenCalls: [] };
   const core = {
     createWslComputer: (options: Record<string, unknown>) => {
       seen.wsl = options;
@@ -47,14 +52,37 @@ function fakeDeps(over: { token?: string } = {}): { deps: BackendDeps; seen: Cap
         seen.foundry = options;
       }
     },
-    W365Computer: class {
+    W365Computer: class extends FakeComputer {
       constructor(options: Record<string, unknown>) {
+        super({ id: String(options.id), backend: 'w365-agents' });
         seen.w365 = options;
+      }
+
+      override async start(): Promise<void> {
+        if (seen.startFails) throw new Error('The Cloud PC could not be started.');
+        await super.start();
       }
     },
     cachedToken: (_credential: unknown, scope: string) => {
       seen.cachedToken?.push({ scope });
       return async () => 'bearer';
+    },
+    TOKEN_EXCHANGE_SCOPE,
+    gatewayUrlFor,
+    discoverGatewayScope: async (url: string) => {
+      seen.discovered.push(url);
+      if (over.discovery?.fail) {
+        throw new W365Error('Could not read the Agent 365 Tooling Gateway discovery metadata. Set W365_TOKEN_SCOPE to the scope of the server.', {
+          kind: 'unavailable',
+          executed: 'no',
+        });
+      }
+      return 'api://discovered/.default';
+    },
+    agentUserTokens: (options: Record<string, unknown>) => {
+      if (options['agentIdentityId'] === 'invalid') throw new BotdeskError('bad_request', 'The agent identity id must be a GUID.', 400);
+      seen.agentTokens.push(options);
+      return Object.assign(async () => 'agent-user-bearer', { invalidate: (rejected?: string) => void seen.invalidated.push(rejected) });
     },
   };
   const identity = {
@@ -77,6 +105,8 @@ const AZURE_ENV = {
   AZURE_SUBSCRIPTION_ID: 'sub-1',
   AZURE_RESOURCE_GROUP: 'rg-1',
 };
+
+const w365Config = (over: Partial<HubConfig['w365']> = {}): HubConfig['w365'] => ({ route: 'session-api', gatewayMaxComputers: 1, ...over });
 
 describe('the Azure and Windows backends of the computer registry', () => {
   let th: TestHub;
@@ -290,7 +320,7 @@ describe('the Azure and Windows backends of the computer registry', () => {
 
   describe('w365-agents', () => {
     const configured: Partial<HubConfig> = {
-      w365: { poolId: 'pool-1', sessionApi: 'https://api.example.com', tokenScope: 'api://w365/.default' },
+      w365: w365Config({ poolId: 'pool-1', sessionApi: 'https://api.example.com', tokenScope: 'api://w365/.default' }),
     };
 
     it('asks for tokens in the configured scope, and ties the session to the signed-in user with Entra', async () => {
@@ -314,6 +344,171 @@ describe('the Azure and Windows backends of the computer registry', () => {
       register(deps);
       await build('w365-agents', hubWith(configured));
       expect(seen.w365).not.toHaveProperty('sessionKind');
+    });
+  });
+
+  describe('w365-agents on the Agent 365 Tooling Gateway route', () => {
+    const BLUEPRINT = '11111111-1111-4111-8111-111111111111';
+    const AGENT = '22222222-2222-4222-8222-222222222222';
+    const gatewayConfig = (over: Partial<HubConfig['w365']> = {}): Partial<HubConfig> => ({
+      w365: w365Config({ route: 'gateway', blueprintId: BLUEPRINT, agentIdentityId: AGENT, agentUser: 'agent-1@contoso.example', tokenScope: 'api://agent365/.default', ...over }),
+    });
+
+    it('names every missing setting', async () => {
+      register(fakeDeps().deps);
+      const message = (hub: HubContext): Promise<string> =>
+        build('w365-agents', hub).then(
+          () => 'started',
+          (error: Error) => error.message,
+        );
+      expect(await message(hubWith({ w365: w365Config({ route: 'gateway' }) }))).toBe(
+        'The w365-agents backend is not configured: set W365_BLUEPRINT_ID, W365_AGENT_IDENTITY_ID, W365_AGENT_USER.',
+      );
+      expect(await message(hubWith({ azure: {}, w365: w365Config({ route: 'gateway' }) }))).toBe(
+        'The w365-agents backend is not configured: set AZURE_TENANT_ID, W365_BLUEPRINT_ID, W365_AGENT_IDENTITY_ID, W365_AGENT_USER.',
+      );
+    });
+
+    it('starts the computer as the agent user: the gateway URL of the tenant, no pool, no session API and no user binding', async () => {
+      const { deps, seen } = fakeDeps();
+      register(deps);
+      await build('w365-agents', hubWith({ ...gatewayConfig(), authMode: 'entra' }));
+      expect(seen.w365).toMatchObject({ id: 'cmp_1', gateway: { url: gatewayUrlFor('tenant-1') } });
+      for (const absent of ['sessionApiBase', 'poolId', 'sessionKind']) expect(seen.w365).not.toHaveProperty(absent);
+      expect(seen.agentTokens).toEqual([
+        expect.objectContaining({ tenantId: 'tenant-1', blueprintId: BLUEPRINT, agentIdentityId: AGENT, agentUser: 'agent-1@contoso.example', scope: 'api://agent365/.default' }),
+      ]);
+      // The credential behind the blueprint's federated identity credential asks for the token exchange audience.
+      expect(seen.cachedToken).toEqual([{ scope: 'api://AzureADTokenExchange/.default' }]);
+      await expect((seen.agentTokens[0]?.getAssertion as () => Promise<string>)()).resolves.toBe('bearer');
+      await expect((seen.w365?.getToken as () => Promise<string>)()).resolves.toBe('agent-user-bearer');
+      // A token the gateway refuses is dropped from the provider's cache, so the retry exchanges a fresh one.
+      (seen.w365?.gateway as { invalidateToken: (rejected: string) => void }).invalidateToken('refused-token');
+      expect(seen.invalidated).toEqual(['refused-token']);
+      expect(seen.discovered).toEqual([]);
+      expect(() => (seen.agentTokens[0]?.logger as (level: string, message: string) => void)('warn', 'refreshing')).not.toThrow();
+      expect(() => (seen.w365?.logger as (level: string, message: string) => void)('info', 'started')).not.toThrow();
+    });
+
+    it('reads the scope from the gateway when W365_TOKEN_SCOPE is not set', async () => {
+      const { deps, seen } = fakeDeps();
+      register(deps);
+      await build('w365-agents', hubWith(gatewayConfig({ tokenScope: undefined })));
+      expect(seen.discovered).toEqual([gatewayUrlFor('tenant-1')]);
+      expect(seen.agentTokens[0]).toMatchObject({ scope: 'api://discovered/.default' });
+    });
+
+    it('uses W365_GATEWAY_URL when it is set', async () => {
+      const { deps, seen } = fakeDeps();
+      register(deps);
+      const url = 'https://gateway.contoso.example/agents/tenants/t/servers/mcp_W365ComputerUse';
+      await build('w365-agents', hubWith(gatewayConfig({ gatewayUrl: url, tokenScope: undefined })));
+      expect(seen.w365).toMatchObject({ gateway: { url } });
+      expect(seen.discovered).toEqual([url]);
+    });
+
+    it('shares one token provider between the hub computers', async () => {
+      const { deps, seen } = fakeDeps();
+      register(deps);
+      const hub = hubWith(gatewayConfig());
+      await build('w365-agents', hub);
+      await build('w365-agents', hub, DEFAULT_NETWORK_POLICY, 'cmp_2');
+      expect(seen.agentTokens).toHaveLength(1);
+      expect(seen.w365).toMatchObject({ id: 'cmp_2' });
+    });
+
+    it('explains a gateway whose scope cannot be discovered, and tries again on the next start', async () => {
+      const discovery = { fail: true };
+      const { deps, seen } = fakeDeps({ discovery });
+      register(deps);
+      const hub = hubWith(gatewayConfig({ tokenScope: undefined }));
+      await expect(build('w365-agents', hub)).rejects.toMatchObject({
+        code: 'computer_unavailable',
+        status: 503,
+        message: expect.stringMatching(/The w365-agents backend could not be set up: .*Set W365_TOKEN_SCOPE/),
+      });
+      discovery.fail = false;
+      await build('w365-agents', hub);
+      expect(seen.discovered).toHaveLength(2);
+      expect(seen.w365).toMatchObject({ gateway: { url: gatewayUrlFor('tenant-1') } });
+    });
+
+    it('reports a malformed setting as computer_unavailable, not as a bad request of the user', async () => {
+      register(fakeDeps().deps);
+      await expect(build('w365-agents', hubWith(gatewayConfig({ agentIdentityId: 'invalid' })))).rejects.toMatchObject({
+        code: 'computer_unavailable',
+        message: 'The w365-agents backend could not be set up: The agent identity id must be a GUID.',
+      });
+    });
+
+    describe('the number of computers', () => {
+      const started = async (hub: HubContext, computerId: string): Promise<Computer> => {
+        const computer = await build('w365-agents', hub, DEFAULT_NETWORK_POLICY, computerId);
+        await computer.start();
+        return computer;
+      };
+
+      it('runs one at a time by default, because every hub user signs in as the same agent user', async () => {
+        const { deps } = fakeDeps();
+        register(deps);
+        const hub = hubWith(gatewayConfig());
+        const first = await started(hub, 'cmp_1');
+        await first.start(); // starting a running computer again is not a second computer
+        const second = await build('w365-agents', hub, DEFAULT_NETWORK_POLICY, 'cmp_2');
+        await expect(second.start()).rejects.toMatchObject({
+          code: 'computer_unavailable',
+          status: 503,
+          message: expect.stringMatching(/runs 1 computer at a time.*W365_GATEWAY_MAX_COMPUTERS/),
+        });
+        await first.stop();
+        await second.start();
+        await second.stop();
+      });
+
+      it('gives the slot back when a start fails', async () => {
+        const { deps, seen } = fakeDeps();
+        register(deps);
+        const hub = hubWith(gatewayConfig());
+        const first = await build('w365-agents', hub, DEFAULT_NETWORK_POLICY, 'cmp_1');
+        seen.startFails = true;
+        await expect(first.start()).rejects.toThrow(/could not be started/);
+        seen.startFails = false;
+        await started(hub, 'cmp_2');
+      });
+
+      it('allows as many as W365_GATEWAY_MAX_COMPUTERS says', async () => {
+        const { deps } = fakeDeps();
+        register(deps);
+        const hub = hubWith(gatewayConfig({ gatewayMaxComputers: 2 }));
+        await started(hub, 'cmp_1');
+        await started(hub, 'cmp_2');
+        const third = await build('w365-agents', hub, DEFAULT_NETWORK_POLICY, 'cmp_3');
+        await expect(third.start()).rejects.toMatchObject({ message: expect.stringMatching(/runs 2 computers at a time/) });
+      });
+
+      it('gives the slot back when a running computer reports an error, and takes one again when it recovers by itself', async () => {
+        const { deps } = fakeDeps();
+        register(deps);
+        const hub = hubWith(gatewayConfig());
+        const first = await started(hub, 'cmp_1');
+        const second = await build('w365-agents', hub, DEFAULT_NETWORK_POLICY, 'cmp_2');
+        await expect(second.start()).rejects.toMatchObject({ code: 'computer_unavailable' });
+        // The first computer lost its Cloud PC and could not get another. Nobody stopped it, but it no longer holds one.
+        (first as unknown as FakeComputer).emit({ type: 'state', state: 'error', detail: 'The Cloud PC session was lost.' });
+        await second.start();
+        // It then recovers by itself (a tool call re-acquires): it holds a Cloud PC again, so a third computer is refused.
+        (first as unknown as FakeComputer).emit({ type: 'state', state: 'running' });
+        const third = await build('w365-agents', hub, DEFAULT_NETWORK_POLICY, 'cmp_3');
+        await expect(third.start()).rejects.toMatchObject({ message: expect.stringMatching(/runs 1 computer at a time/) });
+      });
+
+      it('does not limit the session API route', async () => {
+        const { deps } = fakeDeps();
+        register(deps);
+        const hub = hubWith({ w365: w365Config({ poolId: 'pool-1', sessionApi: 'https://api.example.com', tokenScope: 'api://w365/.default' }) });
+        await started(hub, 'cmp_1');
+        await started(hub, 'cmp_2');
+      });
     });
   });
 });

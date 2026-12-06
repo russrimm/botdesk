@@ -23,15 +23,32 @@ export type {
   ServiceErrorCode,
 } from './foundry-browser';
 
-export { DEFAULT_TOOL_NAMES, HttpMcpPostClient, HttpSessionApi, W365Computer, W365Error } from './w365';
+export {
+  DEFAULT_TOOL_NAMES,
+  GATEWAY_ORIGIN,
+  GATEWAY_SERVER_ID,
+  GatewayMcpClient,
+  HttpMcpPostClient,
+  HttpSessionApi,
+  TOKEN_EXCHANGE_SCOPE,
+  W365Computer,
+  W365Error,
+  agentUserTokens,
+  discoverGatewayScope,
+  gatewayUrlFor,
+} from './w365';
 export type {
+  AgentUserTokenConfig,
+  AgentUserTokenProvider,
   CheckoutResult,
+  GatewayMcpConfig,
   McpPostClient,
   McpPostConfig,
   McpToolInfo,
   SessionApiConfig,
   W365ErrorDetail,
   W365FailureKind,
+  W365GatewayOptions,
   W365Options,
   W365SessionApi,
   W365SessionKind,

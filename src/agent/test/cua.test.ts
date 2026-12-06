@@ -511,6 +511,23 @@ describe('sign-in with the vault', () => {
 });
 
 describe('human take-over', () => {
+  it('ends the task as blocked, without asking, on a computer that cannot hand the screen over', async () => {
+    const h = cuaHarness({ world: { computer: { startUrl: `${APP}/login`, capabilities: { takeover: 'none' } } } });
+    h.model.enqueueFor(
+      'cua',
+      reply.call('request_takeover', { reason: 'Solve the CAPTCHA', kind: 'captcha' }),
+      reply.text('DONE: should not be requested'),
+    );
+    const result = await h.run('Sign in');
+    expect(h.world.takeover.requests).toHaveLength(0);
+    expect(h.world.computer.controllerLog).toEqual([]);
+    expect(h.events.some((e) => e.type === 'takeover.requested')).toBe(false);
+    expect(h.model.requestsFor('cua')).toHaveLength(1);
+    expect(h.events.find((e) => e.type === 'computer.finished')).toMatchObject({ status: 'blocked' });
+    expect(firstToolOutput(h.model.requestsFor('planner')[1])).toMatch(/no way to hand the screen to the user/);
+    expect(result.status).toBe('completed');
+  });
+
   it('pauses the agent while the human holds the screen, then resumes with the note and a fresh screenshot', async () => {
     const h = cuaHarness({ world: { computer: { startUrl: `${APP}/login` } } });
     h.model.enqueueFor(

@@ -9,6 +9,8 @@ BotDesk can run its agents on two Microsoft-hosted "computers" instead of a loca
 
 Both implement the `Computer` interface of `@botdesk/shared` and are exported from `src/computer-core/src/backends/index.ts`.
 
+`w365-agents` reaches the Cloud PC by **two routes** to the same tools: the partner **session API** (checkout from a pool; the default) and the **Agent 365 Tooling Gateway** (the Computer-Use MCP server `mcp_W365ComputerUse`, the documented route for custom agents, selected with `W365_ROUTE=gateway`). The [gateway route](#gateway-route-agent-365-tooling-gateway) section lists what differs.
+
 > **Status of this work.** Neither service can be exercised from the build machine (they need a Playwright workspace, or a
 > Windows 365 for Agents tenant with a registered partner caller). Both back-ends are implemented strictly against the
 > documented APIs and tested against **in-process fake services** that speak the documented protocols. Everything that the
@@ -40,12 +42,12 @@ Both implement the `Computer` interface of `@botdesk/shared` and are exported fr
 | `desktopApps` | no | yes |
 | `multiScreen` | yes: every screen is its own browser session | no: one desktop. `browser` screens are distinct ids that share it (calls are serialized); one `desktop` screen at most |
 | `frameStreaming` | `poll` (`browser_take_screenshot`, 1 fps default, 2 fps cap) | `poll` (`take_screenshot`, same bounds) |
-| `takeover` | `embed`: the service's live view (`status().embed = { kind: 'iframe', url }`) | `embed`: the vendor ScreenShare viewer (`status().embed = { kind: 'w365-screenshare', url }`) |
+| `takeover` | `embed`: the service's live view (`status().embed = { kind: 'iframe', url }`) | `embed` on the session API route: the vendor ScreenShare viewer (`status().embed = { kind: 'w365-screenshare', url }`). `none` on the gateway route: there is no viewer, so the agent's `request_takeover` ends its task with a report |
 | `state` | `ephemeral` | `ephemeral` (non-persistent pool Cloud PC; reset on release) |
 | `serverSideSecrets` | **yes**: secret store, the Hub never handles the value | no: the value transits to the Cloud PC (see [Security notes](#security-notes-what-leaves-the-hub)) |
 | `handleInput` | no-op (take-over happens in the embedded viewer) | no-op (same) |
 | `describeAt` | `null` | `null` (the tool catalog has no hit-test tool) |
-| Session loss | sessions never reconnect: the screen is closed and `screen-closed` is emitted | `404` on the MCP endpoint: a new Cloud PC is checked out, a `state` event with detail is emitted, the desktop is reset |
+| Session loss | sessions never reconnect: the screen is closed and `screen-closed` is emitted | `404` on the MCP endpoint (session API route) or on the MCP session (gateway route): a new Cloud PC is checked out or started, a `state` event with detail is emitted, the desktop is reset |
 
 For both, `setController('human')` gates every mutating call: `semantic()` returns `{ ok: false, error: 'screen_controlled_by_human' }`, `act()` does the same, and `fillSecret()` returns `{ ok: false, reason: 'unsupported', message: 'screen_controlled_by_human' }`. Observations (`screenshot`, `snapshot`, `extract`) stay available to the supervisor UI.
 
@@ -58,8 +60,15 @@ The Hub wiring (not part of these back-ends) reads these environment variables. 
 | `PLAYWRIGHT_WORKSPACE_ID` | `foundry-browser` | Workspace ID shown in the Azure portal. |
 | `PLAYWRIGHT_REGION` | `foundry-browser` | Azure region of the **workspace** (for example `eastus`), not the region nearest to the Hub. |
 | `PLAYWRIGHT_SECRET_STORE_ID` | `foundry-browser` | Optional secret store ID (preview), sent as the `x-ms-secret-store-id` header. |
-| `W365_POOL_ID` | `w365-agents` | The Cloud PC agent pool ID used in `POST /api/pools/{poolId}/sessions`. |
-| `W365_SESSION_API` | `w365-agents` | Base URL of the Windows 365 for Agents session API (see [the pool step](#4-find-the-pool-id-and-the-session-api-base)). |
+| `W365_POOL_ID` | `w365-agents` | The Cloud PC agent pool ID used in `POST /api/pools/{poolId}/sessions`. Session API route only. |
+| `W365_SESSION_API` | `w365-agents` | Base URL of the Windows 365 for Agents session API (see [the pool step](#4-find-the-pool-id-and-the-session-api-base)). Session API route only. |
+| `W365_TOKEN_SCOPE` | `w365-agents` | Session API route: the token scope the session API expects (not published, so no default). Gateway route: the gateway's scope (the `audience` of `mcp_W365ComputerUse` in `ToolingManifest.json` plus `/.default`); read from the gateway's discovery metadata when unset. |
+| `W365_ROUTE` | `w365-agents` | `session-api` (default) or `gateway`. |
+| `W365_GATEWAY_URL` | `w365-agents` (gateway) | Optional. Default: `https://agent365.svc.cloud.microsoft/agents/tenants/{AZURE_TENANT_ID}/servers/mcp_W365ComputerUse`. |
+| `W365_BLUEPRINT_ID` | `w365-agents` (gateway) | Application (client) ID of the agent identity blueprint. |
+| `W365_AGENT_IDENTITY_ID` | `w365-agents` (gateway) | Application (client) ID of the agent identity created from the blueprint. |
+| `W365_AGENT_USER` | `w365-agents` (gateway) | The agent user: object ID or user principal name. |
+| `W365_GATEWAY_MAX_COMPUTERS` | `w365-agents` (gateway) | Computers the hub runs at the same time (default 1; a further start is refused). They all sign in as one agent user, and it is unvalidated whether two sessions of one agent user stay separate. |
 
 Credentials are never environment variables of these back-ends: a workspace access token is a `Secret`, an Entra identity is a `TokenCredential`, and the Windows 365 bearer comes from a `getToken()` function. Where the Hub gets them from (vault, managed identity) is the Hub's concern.
 
@@ -100,11 +109,18 @@ type W365SessionKind =
   | { kind: 'human'; userObjectId: string }                                        // header user-object-id
   | { kind: 'agentic'; agentUserId: string; getAgentIdentityToken: () => Promise<string> }; // x-ms-authorization-auxiliary + user-object-id
 
+interface W365GatewayOptions {
+  url: string;                         // the Computer-Use MCP server on the gateway (gatewayUrlFor(tenantId)); https unless loopback
+  startTimeoutMs?: number;             // StartSession deadline; default 45 s
+  invalidateToken?: (rejected: string) => void;  // called with a token the gateway refused (401/403); the request is repeated once
+}
+
 interface W365Options {
   id: string;
-  sessionApiBase: string;              // W365_SESSION_API; https unless loopback
-  poolId: string;                      // W365_POOL_ID
-  getToken: () => Promise<string>;     // bearer; called before every request
+  sessionApiBase?: string;             // W365_SESSION_API; https unless loopback. Required without `gateway`
+  poolId?: string;                     // W365_POOL_ID. Required without `gateway`
+  gateway?: W365GatewayOptions;        // the gateway route; sessionApiBase, poolId, sessionKind, headers and endpointOverrides are then unused
+  getToken: () => Promise<string>;     // bearer; called before every request (gateway route: agentUserTokens(...))
   sessionKind?: W365SessionKind;
   headers?: Record<string, string>;    // extra static headers for Checkout/Checkin
   sessionApiVersion?: string;          // default 2.0
@@ -244,9 +260,42 @@ The back-end only sends tokens to hosts it trusts: `sessionApiBase` must be http
 
 Cloud PCs for Agents are Entra ID-joined and Intune-managed; use the Intune admin center (**Devices** > **All devices**, **Session Usage**) for monitoring and policy ([device management](https://learn.microsoft.com/windows-365/agents/device-management-cloud-pcs-agents)). Device preparation (an Autopilot device preparation policy) can install apps and scripts when Cloud PCs enroll; Python must be present on the image for the file tools.
 
-### Alternative route (not implemented)
+### Gateway route (Agent 365 Tooling Gateway)
 
-The vendor repository's own quick start reaches the same tools through the **A365 tooling gateway** (`https://agent365.svc.cloud.microsoft/agents/tenants/{tenantId}/servers/mcp_W365ComputerUse`, Streamable HTTP, agent-user bearer; [API reference](https://github.com/microsoft/windows-365-for-agents/blob/main/docs/api-reference.md)). `W365Computer` implements the session-API route described in the Learn MCP tool overview. The gateway route can be added without touching the class by passing `sessionApiFactory` and `mcpClientFactory`.
+The Copilot Studio tool catalog and the vendor's quick start reach the same tools through the **Agent 365 Tooling Gateway**: the Computer-Use MCP server `mcp_W365ComputerUse` at `https://agent365.svc.cloud.microsoft/agents/tenants/{tenantId}/servers/mcp_W365ComputerUse` (Streamable HTTP, the bearer token of an Entra **agent user**; [tool catalog](https://learn.microsoft.com/microsoft-copilot-studio/mcp-windows-365-agents), [API reference](https://github.com/microsoft/windows-365-for-agents/blob/main/docs/api-reference.md)). It needs no partner registration, which makes it the better documented route for a custom agent. Set `W365_ROUTE=gateway`; the session API stays the default. **All of it is (unvalidated)**: it is built from the documentation and tested against in-process fakes, because no tenant with Windows 365 for Agents was available.
+
+| | Session API route | Gateway route |
+| --- | --- | --- |
+| Start | `POST /api/pools/{poolId}/sessions` (idempotent), then the per-session MCP handshake | The MCP handshake, then the `mcp_W365ComputerUse_StartSession` tool (no parameters, returns `sessionId`). It has no idempotency key, so it is repeated only after HTTP 429 or 503, never after a timeout or a 5xx |
+| Stop | `DELETE /api/sessions/{id}` | The `mcp_W365ComputerUse_EndSession` tool, then the MCP session is closed. When the MCP session is already gone, the session is ended from a new connection |
+| Token | A bearer for the session API (audience not published) | The token of an agent user (below) |
+| Pool | `W365_POOL_ID` | None: the Cloud PC comes from the pool the agent user is assigned to **(unvalidated)** |
+| Take-over | The screen-share viewer (`capabilities.takeover` is `embed`) | None: `takeover` is `none` and `status().embed` is unset. The agent's `request_takeover` tool ends the task as blocked, with a report, instead of asking |
+| Tools and heartbeat | Desktop, Edge, shell, files; `get_screen_size` after 15 minutes of silence | The same |
+| Lost session | `404` on the per-session endpoint: a new Cloud PC is checked out | `404` on the MCP session: the new connection first ends the lost session (`EndSession` takes the session ID), then starts a new one |
+
+The desktop and Edge tools are identical, so pixel mode, semantic mode, shell, files and secrets behave as on the other route.
+
+**Identity.** The token is the one of an **agent user**: a user object linked one-to-one to an agent identity, which is created from an agent identity blueprint, and which the pool admits. The hub gets it with the three requests that the Teams agent factory appendix ["Get an Agentic User token yourself"](https://learn.microsoft.com/microsoftteams/platform/concepts/agentic-identity/agent-factory/route-messages) documents (the *multi-instance* protocol), using only its managed identity as the blueprint's credential:
+
+1. **Blueprint token.** `client_id` is the blueprint, `scope` is `api://AzureADTokenExchange/.default`, `fmi_path` is the agent identity, and the client assertion is the hub identity's managed identity token for `api://AzureADTokenExchange` (set up as a federated identity credential on the blueprint).
+2. **Agent identity token.** `client_id` is the agent identity, the same scope, and the blueprint token as the client assertion.
+3. **Agent user token.** `grant_type=user_fic`, `client_id` is the agent identity, the blueprint token is the client assertion, `user_id` (or `username`) names the agent user, `user_federated_identity_credential` is the agent identity token, and `scope` is the gateway's. The request also carries `requested_token_use=on_behalf_of`, as Microsoft's [Entrabot reference implementation](https://microsoft.github.io/entrabot/architecture/identity-and-token-flow/) sends it; the Teams appendix omits it **(unvalidated whether it is needed)**.
+
+`w365/agent-auth.ts` (`agentUserTokens`) caches the result, refreshes it five minutes before it expires (in the background while the current token is still valid, so no caller waits on Microsoft Entra ID), gives the managed identity credential the same deadline as a token request, shares one exchange between concurrent callers, keeps serving a still-valid token when Microsoft Entra ID is unavailable, drops a token the gateway refused (the gateway client repeats a 401 or 403 once with a fresh token), reports failures with the `AADSTS` code, the reason and the correlation ID, and never logs or returns a token. A delegated grant must authorize the agent identity to act as the agent user for the gateway's scope (`a365 setup permissions mcp`).
+
+Microsoft recommends its SDKs (Microsoft.Identity.Web, the Entra ID Auth SDK sidecar) over hand-built token requests. The hub is Node.js and the appendix documents these requests for self-implementers, so this module implements them; `W365Options.getToken` takes any provider, so one backed by the sidecar can replace it. A single-instance blueprint (its client ID equals the agent identity's) uses a different request and is refused. The hub is for the public cloud only.
+
+**Setup.** The tenant-level steps (agent user, blueprint and agent identity, the one-time service principal script, `a365 develop add-mcp-servers mcp_W365ComputerUse` and `a365 setup permissions mcp`, the federated credential for `id-hub`, the `azd env` settings and how to read the errors) are in [`docs/INFRA.md` section 10](INFRA.md#10-tenant-level-setup-documentation-only-not-provisioned-by-azd).
+
+**How the route behaves**
+
+- One MCP connection per session. After a connection closes the client never reconnects by itself, because a new MCP session would not hold the Cloud PC session that `StartSession` created: the computer re-acquires instead (a new connection and a new `StartSession`). A lost connection cannot end its own session, so the new one ends the lost session first (`EndSession` takes the session ID), and `stop()` does the same from a new connection when its own is gone.
+- `StartSession` returns the session ID in structured content, in a JSON text part, or as the first UUID of a text part; without one the start fails (a session whose ID is unknown cannot be ended).
+- Failures are reported without request bodies or tokens: 401 and 403 are `unauthorized` and `forbidden` inside the adapter, 404 at connect says that the gateway does not know the server, 429 is rate limiting, a deadline is `timeout`, and a refused call carries the service's reason. The hub reports a refused credential on this route as `computer_unavailable` (HTTP 503), never as 401 or 403, because these are the hub's own credentials and the web app reads a 401 as "signed out".
+- The tools take no session ID, so the session is tied to the MCP connection or to the caller's identity **(unvalidated which)**. Every hub user's computer signs in as the same agent user, so the hub runs one computer at a time on this route and refuses a second (`W365_GATEWAY_MAX_COMPUTERS`, default 1) until you have checked on your tenant that two sessions of one agent user stay separate. A slot is given back when the computer stops, fails to start or reports an error, and a computer that recovers by itself takes one again. The limit is per hub process (the hub runs one replica) and best effort: a session that could not be ended lives until the 30-minute eviction.
+- A session that the service ends is detected only by an HTTP `404`, as the session lifecycle page documents for the per-session endpoint. If the gateway reports a lost session as a tool error instead, the computer does not recover by itself: stop it and start it again **(unvalidated)**.
+- `tools/list` is read after `StartSession`; when it cannot be read the documented tool names are assumed, and a catalog without `take_screenshot` is logged as a warning.
 
 ### Service facts the back-end relies on
 
@@ -278,9 +327,24 @@ const cloudPc = new W365Computer({
   getToken: async () => (await credential.getToken(SESSION_API_SCOPE)).token, // scope: see the unvalidated list
   sessionKind: { kind: 'human', userObjectId },
 });
+
+// The gateway route: no pool and no session API. The agent user's token comes from agentUserTokens.
+const tokens = agentUserTokens({
+  tenantId,
+  blueprintId: process.env.W365_BLUEPRINT_ID!,
+  agentIdentityId: process.env.W365_AGENT_IDENTITY_ID!,
+  agentUser: process.env.W365_AGENT_USER!,
+  scope: process.env.W365_TOKEN_SCOPE ?? (await discoverGatewayScope(gatewayUrlFor(tenantId))),
+  getAssertion: async () => (await credential.getToken(TOKEN_EXCHANGE_SCOPE)).token, // the hub's managed identity
+});
+const gatewayCloudPc = new W365Computer({
+  id: 'u1-w365-gateway',
+  gateway: { url: gatewayUrlFor(tenantId), invalidateToken: (rejected) => tokens.invalidate(rejected) },
+  getToken: tokens,
+});
 ```
 
-The embedded live views are read from `status().embed`. For Windows 365 the vendor viewer needs the `computerUrl` and bearer token as well (`new ScreenShareViewer({ container, baseUrl: computerUrl, computerId })`, then `connect(bearer)`); `W365Computer.getSessionInfo()` returns `{ sessionId, computerUrl, computerId, screenshareUrl }` for that, and the optional `getEmbedToken` option puts a token in `status().embed.token`. The `ComputerStatus.embed` type has no `computerUrl` field; see the contract notes in the build report.
+The embedded live views are read from `status().embed`. For Windows 365 the vendor viewer needs the `computerUrl` and bearer token as well (`new ScreenShareViewer({ container, baseUrl: computerUrl, computerId })`, then `connect(bearer)`); `W365Computer.getSessionInfo()` returns `{ sessionId, computerUrl, computerId, screenshareUrl }` for that (the gateway route has none of the last three, only the `sessionId`), and the optional `getEmbedToken` option puts a token in `status().embed.token`. The `ComputerStatus.embed` type has no `computerUrl` field; see the contract notes in the build report.
 
 ## How each back-end behaves
 
@@ -301,7 +365,7 @@ The embedded live views are read from `status().embed`. For Windows 365 the vend
 
 ### `W365Computer`
 
-- `start()` is Checkout (retried with the same idempotency key) plus the MCP handshake and `tools/list`; `stop()` is Checkin. A background heartbeat keeps the session alive.
+- `start()` is Checkout (retried with the same idempotency key) plus the MCP handshake and `tools/list`; `stop()` is Checkin. A background heartbeat keeps the session alive. On the [gateway route](#gateway-route-agent-365-tooling-gateway) `start()` is the MCP handshake plus `StartSession`, and `stop()` is `EndSession` plus closing the MCP session.
 - Pixel mode: `screenshot()` is `take_screenshot` (PNG; a JPEG request is answered with PNG and the frame reports its real type). `act()` maps `click`, `double_click`, `move`, `drag` (first to last point), `scroll`, `type`, `keypress` and `wait`, stops at the first failure and pauses `settleMs` after mutating actions. Scrolls convert pixels to wheel notches (`pixelsPerNotch`, at least one notch) and are split so no call exceeds the documented range of -20 to 20. Key names are normalized to the tool's lowercase spelling (`Control` to `ctrl`, `Escape` to `esc`). Modifier keys on clicks are refused; points inside the 5 px corner failsafe zone are refused.
 - Semantic mode uses the Edge DOM and accessibility tools: `browser_snapshot` with `browser_click_ref`, `browser_type_ref`, `browser_hover_ref`, `browser_keypress_ref`, tabs, `browser_select_option` (CSS selector only) and `browser_set_file_input_ref` (uploads are first written to `%TEMP%` on the Cloud PC). `pageInfo` uses `browser_get_page_state`, or `browser_get_url` and `browser_get_title`.
 - `exec()` uses `execute_shell_command`. The service checks every command against an allow list (`git`, `npm`, `dotnet`, `python`, `cargo`, `node`, `pip`, `dir`, `mkdir`, `del`, `copy`, `move`, `robocopy`, `findstr`, `where`, `type`, `notepad`) and blocks dangerous patterns: shell metacharacters (`|`, `;`, `&`, `<`, `>`), `%VAR%` expansion, interpreter eval flags (`python -c`, `node -e`), `git config --global`, `npm -g`, path-prefixed executables, `rm -rf`, `sudo`, and disk or system commands. Stdout and stderr are cut at 32 KB each. Environment variables cannot be set, and the timeout is clamped to 30 s. A refused command is a `policy_denied` error; use Python (`execute_python_code`, which has its own 30 s and 512 MB limits) for anything else. `readFile`, `writeFile` and `listFiles` use Hub-authored Python scripts in chunks that stay within the 32 KB stdout and 262,144-character code limits; relative paths resolve in `~/botdesk` and `..` is rejected.
@@ -327,7 +391,7 @@ The embedded live views are read from `status().embed`. For Windows 365 the vend
 - **Secrets:** the value is sent in one `browser_type` call over TLS and then lives in the Cloud PC's browser. There is no server-side store.
 - Cloud PCs for Agents are non-persistent: anything stored on them is lost at check-in, so copy results out first. The Hub always attempts Checkin; an unreleased session is evicted after 30 minutes and billed until then.
 - Human supervision uses the vendor viewer (WebRTC) with a bearer token; keep `getEmbedToken` tokens short-lived and out of logs.
-- Alternative route: see [above](#alternative-route-not-implemented).
+- Gateway route: the agent user's token goes only to the gateway URL (https is required, loopback excepted for tests, and redirects are refused). The managed identity token that serves as the blueprint's credential goes only to the Microsoft Entra ID token endpoint. Tokens are never logged, never appear in errors, and an `AADSTS` message is cut at the trace ID. The gateway sees everything the agent does on the Cloud PC, as the session API does. There is no screen-share viewer, so no viewer token exists.
 
 ## Preview and GA status
 
@@ -338,6 +402,9 @@ The embedded live views are read from `status().embed`. For Windows 365 the vend
 | Workspace access tokens | Supported, but disabled by default and less secure than Entra. | [remote MCP](https://learn.microsoft.com/azure/app-testing/playwright-cloud-browsers/how-to-playwright-workspaces-remote-mcp) |
 | Foundry browser automation tool (not used by BotDesk) | GA | [Foundry](https://learn.microsoft.com/azure/foundry/agents/how-to/tools/browser-automation) |
 | Windows 365 for Agents | Described as generally available in the vendor repository. | [GitHub](https://github.com/microsoft/windows-365-for-agents) |
+| Agent 365 (Tooling Gateway, Agent 365 CLI) | Generally available for commercial customers since May 2026 (Microsoft 365 E7 or a standalone license). | [Security blog](https://www.microsoft.com/en-us/security/blog/2026/05/01/microsoft-agent-365-now-generally-available-expands-capabilities-and-integrations/) |
+| Microsoft Entra Agent ID (blueprints, agent identities, agent users) | Generally available. The admin center wizard for blueprints and identities is marked preview, and single-instance blueprints are preview. | [What's new](https://learn.microsoft.com/entra/agent-id/whats-new-agent-id) |
+| `mcp_W365ComputerUse` on the gateway | The Learn page carries no preview notice. | [Copilot Studio MCP catalog](https://learn.microsoft.com/microsoft-copilot-studio/mcp-windows-365-agents) |
 | Microsoft Graph `cloudPcAgentPool` and `cloudPcPools` APIs | **Beta** (`/beta`, subject to change, not supported for production). | [Graph](https://learn.microsoft.com/graph/api/virtualendpoint-post-cloudpcpools?view=graph-rest-beta) |
 | Copilot Studio computer use with a Cloud PC pool | **Preview** | [Windows 365 for Agents overview](https://learn.microsoft.com/windows-365/agents/introduction-windows-365-for-agents) |
 | Screen-share SDK | Distributed from a CDN (`screenshare-embed.js`); no version pin is documented. | [MCP tool overview](https://learn.microsoft.com/windows-365/agents/mcp-tool-overview) |
@@ -352,6 +419,7 @@ npx tsc -p src/computer-core/tsconfig.json --noEmit
 
 - `foundry-browser/fake-server.ts` is an in-process fake Playwright Workspaces MCP server (MCP SDK `McpServer` with the Streamable HTTP transport on an ephemeral loopback port) with a small page model: refs, navigation, tabs, a login form, an iframe with a foreign-origin password field, dialogs, and a secret store keyed by `x-ms-secret-store-id` that injects values only on allowed domains. It records every request, so tests can prove what was **not** sent (for example that nothing is sent after a domain mismatch, and that no secret value appears in any request when the secret-name path is used).
 - `w365/fake-server.ts` and `w365/fake-desktop.ts` are an in-process fake Session API and MCP-over-POST server (`node:http`) with a fake desktop, in-memory file system, shell and Edge page model. They cover the auth headers, checkout idempotency and retries, the handshake order, `503` readiness, heartbeat, `404` re-acquire, every pixel action, semantic actions, shell and file operations, domain-mismatch refusal, embed information and checkin on stop.
+- `w365/fake-gateway.ts` is an in-process fake of the Agent 365 Tooling Gateway's Computer-Use MCP server in front of the same fake Cloud PC: Streamable HTTP with `Mcp-Session-Id` (or stateless), JSON or server-sent-event answers, `StartSession`, `EndSession` and `GetSessionDetails`, the protected resource metadata, a 401 with `WWW-Authenticate`, and injected HTTP failures. `FakeW365Service` mounts it (`fake.gateway`, `fake.gatewayUrl`); `w365.gateway.test.ts` covers the start and stop sequence, the bearer token on every request, the failure mapping, the re-acquire rules and the refused-token retry. `agent-auth.test.ts` runs the token provider against a fake Microsoft Entra ID token endpoint that records the form of every request, so the exact parameters of the three requests are asserted.
 - The Hub-authored page scripts of both back-ends also run in **real Chromium** (`page-functions.dom.test.ts`, `page-scripts.dom.test.ts`; skipped when no browser is installed), and the Python file scripts run under a **real Python** when one is on `PATH` (`w365.files.test.ts`; skipped otherwise). This validates that code against a real DOM and interpreter; it does not validate the vendor services.
 - The fakes are exported from each folder's `testing.ts`, not from the production barrel.
 
@@ -379,9 +447,20 @@ Nothing below could be checked without a live service. Each is also marked `(unv
 7. The default heartbeat (15 minutes; the documented eviction is 30), and the screen-share token flow (`getEmbedToken`, and the `computerUrl` the viewer needs).
 8. That the parameter spellings reported by the live `tools/list` are what the tools accept; the back-end adapts to `tools/list` and falls back to the Learn catalog names when it cannot be read.
 
+**Windows 365 for Agents through the gateway (`W365_ROUTE=gateway`)**
+
+1. The scope the gateway accepts (the `audience` of the `mcp_W365ComputerUse` manifest entry plus `/.default`, or its named `scope`), and whether the discovery metadata is where the client looks (`{origin}/.well-known/oauth-protected-resource{path}`, RFC 9728) and lists the scope. The client never guesses a scope from the metadata's `resource`.
+2. What ties a session to a caller (the MCP connection or the agent user), whether one agent user can hold several sessions without sharing a Cloud PC, and which pool serves the session. Until that is checked the hub runs one gateway computer at a time (`W365_GATEWAY_MAX_COMPUTERS`).
+3. The result of `StartSession` (the client reads `sessionId` from structured content, a JSON text part, or the first UUID in a text part), and whether `tools/list` also works before `StartSession` (the client lists after it).
+4. How a lost session is reported. An HTTP `404` on the MCP session is assumed (documented for the per-session endpoint); a tool-level "no active session" error is not detected, and the computer would have to be stopped and started.
+5. The agent user request: whether `requested_token_use=on_behalf_of` is needed (sent, as in Microsoft's reference implementation; the Teams appendix omits it), the single-instance blueprint protocol (refused), and sovereign clouds (public cloud only).
+6. The Streamable HTTP details of the gateway: the negotiated protocol version, a `405` on the optional server stream, and whether it answers JSON or server-sent events (both are handled).
+7. That the hand-built token exchange behaves like Microsoft's SDKs, which Microsoft recommends instead.
+
 ## Sources
 
 Everything above was checked against these pages (all accessed while building this):
 
 - Playwright Workspaces: [remote MCP server](https://learn.microsoft.com/azure/app-testing/playwright-cloud-browsers/how-to-playwright-workspaces-remote-mcp), [quickstart: automate browser tasks with the remote MCP server](https://learn.microsoft.com/azure/app-testing/playwright-cloud-browsers/quickstart-automate-browser-tasks-remote-mcp), [secret store](https://learn.microsoft.com/azure/app-testing/playwright-cloud-browsers/capabilities/secret-store), [create a workspace](https://learn.microsoft.com/azure/app-testing/playwright-workspaces/quickstart-run-end-to-end-tests#create-a-workspace), [manage access](https://learn.microsoft.com/azure/app-testing/playwright-workspaces/how-to-manage-workspace-access), [access tokens](https://learn.microsoft.com/azure/app-testing/playwright-workspaces/how-to-manage-access-tokens), [ARM template reference](https://learn.microsoft.com/azure/templates/microsoft.loadtestservice/2026-11-01-preview/playwrightworkspaces), [Foundry browser automation](https://learn.microsoft.com/azure/foundry/agents/how-to/tools/browser-automation).
-- Windows 365 for Agents: [MCP tool overview](https://learn.microsoft.com/windows-365/agents/mcp-tool-overview), [agent session lifecycle](https://learn.microsoft.com/windows-365/agents/agent-session-lifecycle), [introduction](https://learn.microsoft.com/windows-365/agents/introduction-windows-365-for-agents), [create a provisioning policy](https://learn.microsoft.com/windows-365/agents/create-provisioning-policy-agents), [billing](https://learn.microsoft.com/windows-365/agents/billing-w365a), [Copilot Studio MCP tool catalog](https://learn.microsoft.com/microsoft-copilot-studio/mcp-windows-365-agents), [Graph: create cloudPcPool](https://learn.microsoft.com/graph/api/virtualendpoint-post-cloudpcpools?view=graph-rest-beta), [Graph: cloudPcAgentPool](https://learn.microsoft.com/graph/api/resources/cloudpcagentpool?view=graph-rest-beta), and the vendor repository [microsoft/windows-365-for-agents](https://github.com/microsoft/windows-365-for-agents) (README, `docs/mcp-tools.md`, `docs/screen-sharing.md`, `docs/api-reference.md`, `docs/faq.md`).
+- Windows 365 for Agents: [MCP tool overview](https://learn.microsoft.com/windows-365/agents/mcp-tool-overview), [agent session lifecycle](https://learn.microsoft.com/windows-365/agents/agent-session-lifecycle), [Cloud PC agent pools](https://learn.microsoft.com/windows-365/agents/cloud-pc-agent-pools), [introduction](https://learn.microsoft.com/windows-365/agents/introduction-windows-365-for-agents), [create a provisioning policy](https://learn.microsoft.com/windows-365/agents/create-provisioning-policy-agents), [billing](https://learn.microsoft.com/windows-365/agents/billing-w365a), [Copilot Studio MCP tool catalog](https://learn.microsoft.com/microsoft-copilot-studio/mcp-windows-365-agents), [Graph: create cloudPcPool](https://learn.microsoft.com/graph/api/virtualendpoint-post-cloudpcpools?view=graph-rest-beta), [Graph: cloudPcAgentPool](https://learn.microsoft.com/graph/api/resources/cloudpcagentpool?view=graph-rest-beta), and the vendor repository [microsoft/windows-365-for-agents](https://github.com/microsoft/windows-365-for-agents) (README, `docs/mcp-tools.md`, `docs/screen-sharing.md`, `docs/api-reference.md`, `docs/faq.md`).
+- The gateway route: [Agent 365 tooling](https://learn.microsoft.com/microsoft-agent-365/developer/tooling) (`a365 develop add-mcp-servers`, `a365 setup permissions mcp`, `ToolingManifest.json`, the one-time service principal script), [agent users](https://learn.microsoft.com/entra/agent-id/agent-user-oauth-flow), [choose an authentication protocol for an agent](https://learn.microsoft.com/entra/agent-id/agent-oauth-protocols), [agent autonomous app OAuth flow](https://learn.microsoft.com/entra/agent-id/agent-autonomous-app-oauth-flow), [create an agent identity blueprint](https://learn.microsoft.com/entra/agent-id/create-blueprint) (the managed identity federated credential), the Teams agent factory appendix [Get an Agentic User token yourself](https://learn.microsoft.com/microsoftteams/platform/concepts/agentic-identity/agent-factory/route-messages), and Microsoft's [Entrabot identity and token flow](https://microsoft.github.io/entrabot/architecture/identity-and-token-flow/).

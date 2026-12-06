@@ -85,7 +85,8 @@ All settings come from the environment (`src/config.ts` validates them; empty va
 | `SANDBOX_GROUP`, `SANDBOX_REGION`, `SANDBOX_IMAGE` | – | `aca-sandbox` (with the Azure and identity settings above). |
 | `SESSION_POOL_ENDPOINT` | – | `aca-session`. Its state is saved sealed to the `session-state` Blob container (or under `BOTDESK_HOME`). |
 | `PLAYWRIGHT_WORKSPACE_ID`, `PLAYWRIGHT_REGION`, `PLAYWRIGHT_SECRET_STORE_ID` | – | `foundry-browser` (Entra auth; the store ID is optional). |
-| `W365_POOL_ID`, `W365_SESSION_API`, `W365_TOKEN_SCOPE` | – | `w365-agents`. The session API's token scope is not published, so it must be set. |
+| `W365_POOL_ID`, `W365_SESSION_API`, `W365_TOKEN_SCOPE` | – | `w365-agents`, session API route (`W365_ROUTE=session-api`, the default). The session API's token scope is not published, so it must be set. |
+| `W365_ROUTE`, `W365_GATEWAY_URL`, `W365_BLUEPRINT_ID`, `W365_AGENT_IDENTITY_ID`, `W365_AGENT_USER`, `W365_GATEWAY_MAX_COMPUTERS` | `session-api`, derived from `AZURE_TENANT_ID`, –, –, –, `1` | `w365-agents` through the Agent 365 Tooling Gateway (`W365_ROUTE=gateway`, unvalidated). It needs `AZURE_TENANT_ID` and the three agent settings; `W365_TOKEN_SCOPE` is then the gateway's scope, read from its discovery metadata when unset. All computers sign in as one agent user, so one runs at a time unless `W365_GATEWAY_MAX_COMPUTERS` is raised. There is no human take-over on this route. See `docs/BACKENDS-MICROSOFT.md`. |
 | `WSL_AUTO_SETUP`, `WSL_ENABLE_VNC`, `WSL_HEADLESS_BROWSER`, `WSL_PORT` | off, off, off, `18080` | `local-linux-desktop`: create the dedicated distro on first start (slow), noVNC on loopback, headless browser, server port. Run `scripts\wsl-setup.ps1` and `npm run build:computer` first. |
 | `MAIL_PROVIDER`, `MAIL_DOMAIN`, `VAPID_*` | `local`, `mail.botdesk.local`, – | Mail and push (hub-features). |
 

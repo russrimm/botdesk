@@ -106,6 +106,108 @@ function hubSecret(hub: HubContext): Promise<Buffer> {
 
 const derive = (secret: Buffer, purpose: string): string => createHmac('sha256', secret).update(purpose).digest('base64url');
 
+const gatewaySlots = new WeakMap<HubContext, Set<string>>();
+
+/**
+ * Holds one of the hub's gateway slots while the computer runs. Every hub user's computer signs in as the same agent user, and it is
+ * unvalidated whether their sessions stay separate, so only `max` run at a time (default 1): a further `start()` answers
+ * `computer_unavailable` instead of risking a shared desktop. The slot is released by `stop()`, by a failed `start()`, and when the
+ * computer reports `error` (the manager starts it again before using it, which asks for a slot again); a computer that recovers by
+ * itself holds one again.
+ */
+function withGatewaySlot(computer: Computer, hub: HubContext, computerId: string, max: number): Computer {
+  let held = gatewaySlots.get(hub);
+  if (!held) {
+    held = new Set();
+    gatewaySlots.set(hub, held);
+  }
+  const slots = held;
+  computer.on((event) => {
+    if (event.type !== 'state') return;
+    if (event.state === 'error' || event.state === 'stopped') slots.delete(computerId);
+    else if (event.state === 'running') slots.add(computerId);
+  });
+  const start = computer.start.bind(computer);
+  const stop = computer.stop.bind(computer);
+  return new Proxy(computer, {
+    get(target, prop) {
+      if (prop === 'start') {
+        return async (): Promise<void> => {
+          if (!slots.has(computerId) && slots.size >= max) {
+            throw unavailable(
+              `The Windows 365 gateway route runs ${max} computer${max === 1 ? '' : 's'} at a time, because they all sign in as one agent user, and ${max === 1 ? 'another one is' : 'others are'} running. Stop ${max === 1 ? 'it' : 'one'} first, or raise W365_GATEWAY_MAX_COMPUTERS after checking that sessions of one agent user stay separate.`,
+            );
+          }
+          slots.add(computerId);
+          try {
+            await start();
+          } catch (error) {
+            slots.delete(computerId);
+            throw error;
+          }
+        };
+      }
+      if (prop === 'stop') {
+        return async (opts?: { suspend?: boolean }): Promise<void> => {
+          try {
+            await stop(opts);
+          } finally {
+            slots.delete(computerId);
+          }
+        };
+      }
+      return forward(target, prop);
+    },
+  });
+}
+
+// -- Windows 365 through the Agent 365 Tooling Gateway ---------------------------------------------------------------
+
+interface GatewaySetup {
+  url: string;
+  getToken: () => Promise<string>;
+  /** Drops a token the gateway refused, so the retry gets a fresh one. */
+  invalidateToken: (rejected: string) => void;
+}
+
+const gatewaySetups = new WeakMap<HubContext, Promise<GatewaySetup>>();
+
+/**
+ * The gateway URL and the agent user's token provider, shared by every computer of the hub: the agent user is one principal, so its
+ * token is exchanged and refreshed once. A setup failure (a bad id, or a gateway whose scope cannot be discovered) answers
+ * `computer_unavailable` with the reason, and is retried on the next start.
+ */
+function gatewaySetup(hub: HubContext, deps: BackendDeps): Promise<GatewaySetup> {
+  return memo(gatewaySetups, hub, async () => {
+    const { tenantId } = hub.config.azure;
+    const { blueprintId, agentIdentityId, agentUser, tokenScope, gatewayUrl } = hub.config.w365;
+    requireSettings('w365-agents', {
+      AZURE_TENANT_ID: tenantId,
+      W365_BLUEPRINT_ID: blueprintId,
+      W365_AGENT_IDENTITY_ID: agentIdentityId,
+      W365_AGENT_USER: agentUser,
+    });
+    const [core, { DefaultAzureCredential }] = await Promise.all([deps.core(), deps.identity()]);
+    try {
+      const url = gatewayUrl ?? core.gatewayUrlFor(tenantId as string);
+      const scope = tokenScope ?? (await core.discoverGatewayScope(url));
+      const tokens = core.agentUserTokens({
+        tenantId: tenantId as string,
+        blueprintId: blueprintId as string,
+        agentIdentityId: agentIdentityId as string,
+        agentUser: agentUser as string,
+        scope,
+        // The managed identity is the blueprint's federated credential: the token it gets for this audience is the client assertion.
+        getAssertion: core.cachedToken(new DefaultAzureCredential(), core.TOKEN_EXCHANGE_SCOPE),
+        logger: (level, message, meta) => hub.log[level]({ backend: 'w365-agents', ...meta }, message),
+      });
+      return { url, getToken: tokens, invalidateToken: (rejected) => tokens.invalidate(rejected) };
+    } catch (error) {
+      throw unavailable(`The w365-agents backend could not be set up: ${error instanceof Error ? error.message : 'unknown error'}`);
+    }
+  });
+}
+
 // -- ephemeral computers ---------------------------------------------------------------------------------------------
 
 const forward = (target: Computer, prop: string | symbol): unknown => {
@@ -236,7 +338,19 @@ export function registerRemoteBackends(register: Register, deps: BackendDeps = d
   });
 
   register('w365-agents', async ({ hub, userId, computerId }) => {
-    const { poolId, sessionApi, tokenScope } = hub.config.w365;
+    const logger: computerCore.BackendLogger = (level, message, meta) => hub.log[level]({ backend: 'w365-agents', ...meta }, message);
+    const { route, poolId, sessionApi, tokenScope } = hub.config.w365;
+    if (route === 'gateway') {
+      const [core, setup] = await Promise.all([deps.core(), gatewaySetup(hub, deps)]);
+      // The Cloud PC belongs to the agent user, not to the signed-in user: there is no session kind and no screen-share viewer.
+      const computer = new core.W365Computer({
+        id: computerId,
+        gateway: { url: setup.url, invalidateToken: setup.invalidateToken },
+        getToken: setup.getToken,
+        logger,
+      });
+      return withGatewaySlot(computer, hub, computerId, hub.config.w365.gatewayMaxComputers);
+    }
     requireSettings('w365-agents', { W365_POOL_ID: poolId, W365_SESSION_API: sessionApi, W365_TOKEN_SCOPE: tokenScope });
     const [core, { DefaultAzureCredential }] = await Promise.all([deps.core(), deps.identity()]);
     // With Entra sign-in the user's external id is their object id: the interactive session belongs to them.
@@ -247,7 +361,7 @@ export function registerRemoteBackends(register: Register, deps: BackendDeps = d
       poolId: poolId as string,
       getToken: core.cachedToken(new DefaultAzureCredential(), tokenScope as string),
       ...(user ? { sessionKind: { kind: 'human' as const, userObjectId: user.externalId } } : {}),
-      logger: (level, message, meta) => hub.log[level]({ backend: 'w365-agents', ...meta }, message),
+      logger,
     });
   });
 }

@@ -126,7 +126,7 @@ The hub validates its environment with zod, which rejects empty URLs, so optiona
 | Model | `MODEL_MODE=foundry`, `FOUNDRY_ENDPOINT`, `FOUNDRY_DEPLOYMENT` |
 | Data | `STORE=cosmos`, `COSMOS_ENDPOINT`, `COSMOS_DATABASE`, `KEYVAULT_URL`, `KEYVAULT_KEY_NAME`, `STORAGE_ACCOUNT_URL` |
 | Computers | `COMPUTER_BACKEND`, `SANDBOX_GROUP`, `SANDBOX_REGION`, `SANDBOX_IDENTITY_ID`, `SESSION_POOL_ENDPOINT`, `SANDBOX_IMAGE` (after the hook builds it) |
-| Optional | `PLAYWRIGHT_WORKSPACE_ID`, `PLAYWRIGHT_REGION`, `PLAYWRIGHT_SECRET_STORE_ID`, `W365_POOL_ID`, `W365_SESSION_API`, `W365_TOKEN_SCOPE`, `MAIL_PROVIDER`, `MAIL_DOMAIN`, `GRAPH_MAILBOX` |
+| Optional | `PLAYWRIGHT_WORKSPACE_ID`, `PLAYWRIGHT_REGION`, `PLAYWRIGHT_SECRET_STORE_ID`, `W365_POOL_ID`, `W365_SESSION_API`, `W365_TOKEN_SCOPE`, `W365_ROUTE`, `W365_BLUEPRINT_ID`, `W365_AGENT_IDENTITY_ID`, `W365_AGENT_USER`, `W365_GATEWAY_URL`, `W365_GATEWAY_MAX_COMPUTERS`, `MAIL_PROVIDER`, `MAIL_DOMAIN`, `GRAPH_MAILBOX` |
 | Web push | `VAPID_PUBLIC_KEY`, `VAPID_SUBJECT`, and `VAPID_PRIVATE_KEY` as a Key Vault secret reference |
 | Telemetry | `APPLICATIONINSIGHTS_CONNECTION_STRING` |
 
@@ -279,7 +279,13 @@ Set any of these with `azd env set NAME value`, then run `azd provision` (or `az
 | `playwrightStoreId` | `PLAYWRIGHT_SECRET_STORE_ID` | empty | An identifier, not a credential. Secret stores are created in the portal |
 | `w365PoolId` | `W365_POOL_ID` | empty | Section 10 |
 | `w365SessionApi` | `W365_SESSION_API` | empty | Section 10 |
-| `w365TokenScope` | `W365_TOKEN_SCOPE` | empty | Section 10. The backend needs it with the pool ID and the session API |
+| `w365TokenScope` | `W365_TOKEN_SCOPE` | empty | Section 10. The session API route needs it with the pool ID and the session API. On the gateway route it is the gateway's scope, and empty reads it from the gateway's discovery metadata |
+| `w365Route` | `W365_ROUTE` | `session-api` | `session-api` or `gateway`. Only `gateway` is written to the container app (section 10) |
+| `w365BlueprintId` | `W365_BLUEPRINT_ID` | empty | Gateway route: the agent identity blueprint's application (client) ID |
+| `w365AgentIdentityId` | `W365_AGENT_IDENTITY_ID` | empty | Gateway route: the agent identity's application (client) ID |
+| `w365AgentUser` | `W365_AGENT_USER` | empty | Gateway route: the agent user's object ID or user principal name |
+| `w365GatewayUrl` | `W365_GATEWAY_URL` | empty | Gateway route: empty derives the URL from the tenant ID |
+| `w365GatewayMaxComputers` | `W365_GATEWAY_MAX_COMPUTERS` | `1` | Gateway route: computers the hub runs at once. They all sign in as one agent user, and it is unvalidated whether two sessions of one agent user stay separate. Only written to the container app when above 1 |
 | `mailProvider` | `MAIL_PROVIDER` | `local` | `local` or `graph` |
 | `mailDomain` | `MAIL_DOMAIN` | `mail.botdesk.local` | |
 | `graphMailbox` | `GRAPH_MAILBOX` | empty | The mailbox the Graph provider reads and sends as (section 10) |
@@ -403,8 +409,11 @@ Troubleshooting:
 
 ### Windows 365 for Agents (`w365-agents` backend)
 
-The adapter and a mock server exist; **this has not been validated live in this tenant.** Parts of the stack (the Graph pool API,
-agent identities) are beta or preview, so check Learn for their current status first. Sources:
+The adapter and a mock server exist for **two routes** to the same tools: the partner session API (`W365_ROUTE=session-api`, the
+default) and the Agent 365 Tooling Gateway (`W365_ROUTE=gateway`). **Neither has been validated live in this tenant.** Parts of the
+stack are preview: the Graph pool API is beta, the Entra admin center wizard for agent identity blueprints is preview, and Copilot
+Studio computer use with a Cloud PC pool is preview; Entra Agent ID and Agent 365 are generally available. Check Learn for the
+current status first. Sources:
 [Windows 365 for Agents](https://learn.microsoft.com/windows-365/agents/) and
 [Agent 365 identity](https://learn.microsoft.com/microsoft-agent-365/developer/identity).
 
@@ -415,30 +424,70 @@ agent identities) are beta or preview, so check Learn for their current status f
    set limits and alerts; **Create spending policy**. A spending policy for all users with **Auto-apply new services** on already
    covers it. Keep each agent user in one such policy.
 2. **Agent identity.** `a365 setup all --agent-name botdesk` (Agent 365 CLI, needs the Agent ID Developer role) registers an agent
-   identity blueprint and an agent identity; `a365 setup permissions mcp` (Global Administrator) grants the MCP permissions. The
-   pool and the spending policy target **agent users**.
+   identity blueprint and an agent identity; the blueprint must be **multi-instance** (its client ID differs from the agent
+   identity's; a single-instance blueprint is not supported by the hub). The agent identity needs an **agent user**. For the
+   gateway route also do this, as a Global Administrator: once per tenant, run
+   [`New-Agent365ToolsServicePrincipalProdPublic.ps1`](https://github.com/microsoft/Agent365-devTools/blob/main/scripts/cli/Auth/New-Agent365ToolsServicePrincipalProdPublic.ps1);
+   then, in the Agent 365 project folder, run `a365 develop add-mcp-servers mcp_W365ComputerUse`, which only adds the server to
+   `ToolingManifest.json` and grants nothing; then grant it to the blueprint with `a365 setup permissions mcp`, whose
+   `a365.config.json` needs `deploymentProjectPath` pointing at that folder (when you create the blueprint, add the server first
+   and `a365 setup all` includes the permission step). The `scope` and `audience` of the `mcp_W365ComputerUse` entry of the manifest
+   are what `W365_TOKEN_SCOPE` takes (`<audience>/.default`). The pool and the spending policy target **agent users**
+   ([tooling](https://learn.microsoft.com/microsoft-agent-365/developer/tooling)).
 3. **Let the hub act as the blueprint.** Add the hub identity `id-hub` as a **federated identity credential** on the blueprint
    (Entra admin center, the blueprint, Credentials, Federated credentials; or Graph
    `applications/{blueprint object ID}/federatedIdentityCredentials`): issuer `https://login.microsoftonline.com/<tenant ID>/v2.0`,
    subject the `id-hub` principal ID (see the `SERVICE_HUB_IDENTITY_*` outputs), audience `api://AzureADTokenExchange`. No secret is
    stored. The flow is a managed identity token for `api://AzureADTokenExchange/.default`, exchanged for a blueprint token and
    then an agent identity token ([Create agent identities](https://learn.microsoft.com/entra/agent-id/create-delete-agent-identities)).
+   For example, with Microsoft Graph PowerShell (signed in with `AgentIdentityBlueprint.AddRemoveCreds.All`; `-ApplicationId` is the
+   blueprint's **object** ID, not its client ID):
+
+   ```powershell
+   New-MgApplicationFederatedIdentityCredential -ApplicationId <blueprint object ID> -BodyParameter @{
+     Name      = 'botdesk-hub'
+     Issuer    = 'https://login.microsoftonline.com/<tenant ID>/v2.0'
+     Subject   = '<SERVICE_HUB_IDENTITY_PRINCIPAL_ID>'
+     Audiences = @('api://AzureADTokenExchange')
+   }
+   ```
 4. **Create a Cloud PC agent pool.** Intune admin center, Devices, Provision Cloud PCs, Provisioning policies (Agents), Create
    policy: Cloud PC type **Non-persistent**, pool size, geography, image, and the agent users who may check out a Cloud PC. With
    Copilot Credits you do not link a billing plan; provisioning starts once at least one assigned agent user is covered by a
    spending policy and takes about 20 to 30 minutes. The Graph `cloudPcAgentPool` API (beta) does the same, and the pool it returns
    has a `poolUrl`, the endpoint for check-out and check-in.
-5. **The caller is the open question.** The session API below is a *partner application* API, and the procedure to register a
-   trusted partner caller is not published on Learn: ask your Windows 365 for Agents or Microsoft account team. The documented
-   route for agents is the Agent 365 MCP gateway, `https://agent365.svc.cloud.microsoft/agents/tenants/{tenantId}/servers/mcp_W365ComputerUse`,
-   whose tools `mcp_W365ComputerUse_StartSession`, `_EndSession` and `_GetSessionDetails` manage the session. The BotDesk adapter
-   implements the session API, not the gateway; an adapter for the gateway is not built.
-6. **Wire it in.** `azd env set W365_POOL_ID <pool ID>`, `azd env set W365_SESSION_API <the origin of the pool's poolUrl, without
-   /sessions (unvalidated)>` and `azd env set W365_TOKEN_SCOPE <the scope for the session API>`. The backend requires all three,
-   and the audience is not published, so the scope has no default. Optionally `azd env set COMPUTER_BACKEND w365-agents`, then
-   `azd provision`.
+5. **Choose the route.** The Windows 365 session API is a *partner application* API, and the procedure to register a trusted
+   partner caller is not published on Learn: ask your Windows 365 for Agents or Microsoft account team. The documented route for
+   custom agents is the **Agent 365 Tooling Gateway**,
+   `https://agent365.svc.cloud.microsoft/agents/tenants/{tenantId}/servers/mcp_W365ComputerUse`, whose tools
+   `mcp_W365ComputerUse_StartSession`, `_EndSession` and `_GetSessionDetails` manage the session. BotDesk implements both routes.
+   The gateway route needs no partner registration, but it has **no screen-share viewer**: the user cannot take over the screen,
+   so a step that needs a person (a CAPTCHA, an SSO prompt) ends the agent's task with a report instead of a hand-over.
+6. **Wire it in.**
+   - Session API route: `azd env set W365_POOL_ID <pool ID>`, `azd env set W365_SESSION_API <the origin of the pool's poolUrl,
+     without /sessions (unvalidated)>` and `azd env set W365_TOKEN_SCOPE <the scope for the session API>`. The backend requires all
+     three, and the audience is not published, so the scope has no default.
+   - Gateway route: `azd env set W365_ROUTE gateway`, `azd env set W365_BLUEPRINT_ID <blueprint application (client) ID>`,
+     `azd env set W365_AGENT_IDENTITY_ID <agent identity application (client) ID>` and
+     `azd env set W365_AGENT_USER <agent user object ID or user principal name>`. Optionally
+     `azd env set W365_TOKEN_SCOPE <audience>/.default` from `ToolingManifest.json` (without it the hub reads the scope from the
+     gateway's discovery metadata, and says so when that fails) and `azd env set W365_GATEWAY_URL` (default: derived from the tenant
+     ID). There is no pool ID: the gateway draws the Cloud PC from the pool the agent user is assigned to (unvalidated: which pool,
+     when the user has several). Every hub user's computer signs in as the same agent user, and it is unvalidated whether two
+     sessions of one agent user stay separate, so the hub runs **one computer at a time** on this route and refuses a second
+     (`W365_GATEWAY_MAX_COMPUTERS`, default 1). Raise it only after checking on your tenant that two sessions of the agent user get
+     separate Cloud PCs and that ending one leaves the other alone.
 
-Runtime contract the adapter follows:
+   Then optionally `azd env set COMPUTER_BACKEND w365-agents`, and `azd provision`.
+7. **Check the gateway route.** Start a computer on the `w365-agents` backend and read the hub log; each failure names its step. A
+   Microsoft Entra ID message with an `AADSTS` code says which of the three token requests (blueprint, agent identity, agent user)
+   was refused: for example `AADSTS70021` (no matching federated identity record) means the credential of step 3 does not match
+   `id-hub`, and `AADSTS65001` means consent is missing (repeat `a365 setup permissions mcp`). A gateway answer of 401 or 403 is
+   repeated once with a fresh token and then reported: 401 usually means the wrong `W365_TOKEN_SCOPE`, 403 that the blueprint lacks
+   the permission for `mcp_W365ComputerUse`, and "does not know this server (404)" a wrong tenant ID or a server that is not
+   available in the tenant.
+
+Runtime contract of the session API route:
 
 | Call | Details |
 |---|---|
@@ -447,6 +496,18 @@ Runtime contract the adapter follows:
 | Human take-over | The Screenshare SDK against `screenshareUrl` |
 | Check in | `DELETE /api/sessions/{sessionId}?api-version=2.0`. Idle sessions are evicted after 30 minutes |
 | Agent sessions | An agentic session needs an agent identity token in `x-ms-authorization-auxiliary` plus `user-object-id` |
+
+Runtime contract of the gateway route (all of it unvalidated; see `docs/BACKENDS-MICROSOFT.md`):
+
+| Call | Details |
+|---|---|
+| Token | Three form-encoded `POST`s to `https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token`: a blueprint token (client assertion: the hub identity's token for `api://AzureADTokenExchange`, `fmi_path`: the agent identity), an agent identity token, and an agent user token (`grant_type=user_fic`). Cached, refreshed five minutes before expiry, dropped and fetched again once when the gateway refuses it |
+| Connect | MCP Streamable HTTP to the gateway URL with the bearer token on every request: `initialize`, `initialized` |
+| Start | The tool `mcp_W365ComputerUse_StartSession` (no parameters, returns `sessionId`). It has no idempotency key, so it is repeated only after HTTP 429 or 503, never after a timeout or a 5xx |
+| Drive the computer | `tools/list` and `tools/call` on the same connection: the same desktop and Edge tools. `get_screen_size` is the heartbeat (idle sessions are evicted after 30 minutes) |
+| Stop | The tool `mcp_W365ComputerUse_EndSession` with the `sessionId`, then the MCP session is closed. When the MCP session is already gone, the session is ended from a new connection |
+| Human take-over | None: there is no screen-share URL |
+| Lost session | HTTP `404`: the new connection first ends the lost session (`EndSession` takes the session ID), then starts a new one. An action is not replayed on the new Cloud PC |
 
 ### Microsoft Graph mailbox (`MAIL_PROVIDER=graph`)
 

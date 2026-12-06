@@ -177,7 +177,8 @@ answers `computer_unavailable: The aca-sandbox backend is not configured: set SA
 | `HUB_OBJECT_ID` | Object ID of the hub identity (the only caller a sandbox admits); read from the hub's own token when unset | – |
 | `SESSION_POOL_ENDPOINT` | ACA dynamic-session pool management endpoint | – |
 | `PLAYWRIGHT_WORKSPACE_ID`, `PLAYWRIGHT_REGION`, `PLAYWRIGHT_SECRET_STORE_ID` | Foundry/Playwright Workspaces browser | – |
-| `W365_POOL_ID`, `W365_SESSION_API`, `W365_TOKEN_SCOPE` | Windows 365 for Agents (the token scope is not published, so it has no default) | – |
+| `W365_POOL_ID`, `W365_SESSION_API`, `W365_TOKEN_SCOPE` | Windows 365 for Agents, session API route (the token scope is not published, so it has no default) | – |
+| `W365_ROUTE`, `W365_GATEWAY_URL`, `W365_BLUEPRINT_ID`, `W365_AGENT_IDENTITY_ID`, `W365_AGENT_USER`, `W365_GATEWAY_MAX_COMPUTERS` | Windows 365 for Agents through the Agent 365 Tooling Gateway (`gateway`): the agent user the hub signs in as. The URL is derived from `AZURE_TENANT_ID` when unset. One computer runs at a time unless the maximum is raised | `session-api`, derived, –, –, –, 1 |
 | `WSL_AUTO_SETUP`, `WSL_ENABLE_VNC`, `WSL_HEADLESS_BROWSER`, `WSL_PORT` | `local-linux-desktop`: set up the distro on first start, expose VNC on loopback, run the browser headless, server port | off, off, off, 18080 |
 | `COMPUTER_HEADLESS`, `COMPUTER_LAUNCH_ARGS`, `COMPUTER_ALLOW_PRIVATE_HOSTS`, `COMPUTER_IDLE_SUSPEND_MINUTES` | `local-chromium` window, extra Chromium switches, hosts exempt from the private-range block (demos only), idle suspension for every backend | headless, none, none, `LIMITS.computer.idleSuspendMinutes` |
 | `MAIL_PROVIDER`, `MAIL_DOMAIN` | `local` (SMTP sink) or `graph` | `local`, `mail.botdesk.local` |

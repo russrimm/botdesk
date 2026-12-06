@@ -273,6 +273,15 @@ const requestTakeover = defineTool({
   describe: (a) => `Asking you to take over: ${oneLine(a.reason, 80)}`,
   async run(a, rt): Promise<ToolResult> {
     const lease = await requireScreen(rt);
+    // A computer with no viewer and no input forwarding (a Cloud PC reached through the Agent 365 gateway) cannot hand the screen over.
+    if (lease.computer.capabilities.takeover === 'none') {
+      return {
+        text: 'This computer has no way to hand the screen to the user, so a step that needs a person (a CAPTCHA, an SSO prompt, a device check) cannot be done here. Tell the user what they need to do themselves.',
+        ok: false,
+        blocked: true,
+        summary: 'Take-over is not available on this computer',
+      };
+    }
     const kind: TakeoverKind = a.kind ?? 'manual';
     const reason = truncate(a.reason, 300);
     const ticket = await rt.ports.takeover.request(rt.ctx, {
