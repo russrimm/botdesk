@@ -55,12 +55,14 @@ param playwrightRegion string = ''
 param playwrightStoreId string = ''
 param w365PoolId string = ''
 param w365SessionApi string = ''
+param w365TokenScope string = ''
 @allowed([
   'local'
   'graph'
 ])
 param mailProvider string = 'local'
 param mailDomain string = 'mail.botdesk.local'
+param graphMailbox string = ''
 
 // ---- Authentication (Container Apps authentication / Easy Auth with Microsoft Entra) ----------------------------
 @description('Client ID of the Entra app registration. Created by the postprovision hook; empty until then (no auth config is declared).')
@@ -147,6 +149,8 @@ var env = concat(
   empty(playwrightStoreId) ? [] : [{ name: 'PLAYWRIGHT_SECRET_STORE_ID', value: playwrightStoreId }],
   empty(w365PoolId) ? [] : [{ name: 'W365_POOL_ID', value: w365PoolId }],
   empty(w365SessionApi) ? [] : [{ name: 'W365_SESSION_API', value: w365SessionApi }],
+  empty(w365TokenScope) ? [] : [{ name: 'W365_TOKEN_SCOPE', value: w365TokenScope }],
+  empty(graphMailbox) ? [] : [{ name: 'GRAPH_MAILBOX', value: graphMailbox }],
   hasVapid
     ? [
         { name: 'VAPID_PUBLIC_KEY', value: vapidPublicKey }

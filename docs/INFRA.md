@@ -126,7 +126,7 @@ The hub validates its environment with zod, which rejects empty URLs, so optiona
 | Model | `MODEL_MODE=foundry`, `FOUNDRY_ENDPOINT`, `FOUNDRY_DEPLOYMENT` |
 | Data | `STORE=cosmos`, `COSMOS_ENDPOINT`, `COSMOS_DATABASE`, `KEYVAULT_URL`, `KEYVAULT_KEY_NAME`, `STORAGE_ACCOUNT_URL` |
 | Computers | `COMPUTER_BACKEND`, `SANDBOX_GROUP`, `SANDBOX_REGION`, `SANDBOX_IDENTITY_ID`, `SESSION_POOL_ENDPOINT`, `SANDBOX_IMAGE` (after the hook builds it) |
-| Optional | `PLAYWRIGHT_WORKSPACE_ID`, `PLAYWRIGHT_REGION`, `PLAYWRIGHT_SECRET_STORE_ID`, `W365_POOL_ID`, `W365_SESSION_API`, `MAIL_PROVIDER`, `MAIL_DOMAIN` |
+| Optional | `PLAYWRIGHT_WORKSPACE_ID`, `PLAYWRIGHT_REGION`, `PLAYWRIGHT_SECRET_STORE_ID`, `W365_POOL_ID`, `W365_SESSION_API`, `W365_TOKEN_SCOPE`, `MAIL_PROVIDER`, `MAIL_DOMAIN`, `GRAPH_MAILBOX` |
 | Web push | `VAPID_PUBLIC_KEY`, `VAPID_SUBJECT`, and `VAPID_PRIVATE_KEY` as a Key Vault secret reference |
 | Telemetry | `APPLICATIONINSIGHTS_CONNECTION_STRING` |
 
@@ -279,8 +279,10 @@ Set any of these with `azd env set NAME value`, then run `azd provision` (or `az
 | `playwrightStoreId` | `PLAYWRIGHT_SECRET_STORE_ID` | empty | An identifier, not a credential. Secret stores are created in the portal |
 | `w365PoolId` | `W365_POOL_ID` | empty | Section 10 |
 | `w365SessionApi` | `W365_SESSION_API` | empty | Section 10 |
+| `w365TokenScope` | `W365_TOKEN_SCOPE` | empty | Section 10. The backend needs it with the pool ID and the session API |
 | `mailProvider` | `MAIL_PROVIDER` | `local` | `local` or `graph` |
 | `mailDomain` | `MAIL_DOMAIN` | `mail.botdesk.local` | |
+| `graphMailbox` | `GRAPH_MAILBOX` | empty | The mailbox the Graph provider reads and sends as (section 10) |
 | `entraClientId` | `ENTRA_CLIENT_ID` | empty | Written by the hook; set it yourself to adopt an existing registration |
 | `authExcludedPaths` | `AUTH_EXCLUDED_PATHS` | `/api/health,/hooks/*` | Comma-separated |
 | `authUnauthenticatedAction` | `AUTH_UNAUTHENTICATED_ACTION` | `RedirectToLoginPage` | Or `Return401`, `Return403`, `AllowAnonymous` |
@@ -401,19 +403,40 @@ Troubleshooting:
 
 ### Windows 365 for Agents (`w365-agents` backend)
 
-Public preview features and tenant enablement apply. The adapter and a mock server exist; **this has not been validated live in
-this tenant.**
+The adapter and a mock server exist; **this has not been validated live in this tenant.** Parts of the stack (the Graph pool API,
+agent identities) are beta or preview, so check Learn for their current status first. Sources:
+[Windows 365 for Agents](https://learn.microsoft.com/windows-365/agents/) and
+[Agent 365 identity](https://learn.microsoft.com/microsoft-agent-365/developer/identity).
 
-1. **Licensing and billing.** A Microsoft Intune license, an Agent 365 license in the tenant, and an active Windows 365 for
-   Agents billing plan (or a Copilot Credits spending policy).
-2. **Create a Cloud PC agent pool.** Intune admin center, Devices, Provision Cloud PCs, Provisioning policies (Agents), Create
-   policy: Cloud PC type Non-persistent, pool size, billing plan, geography, image, and the agent users who may check out a
-   Cloud PC. Provisioning takes about 20 to 30 minutes. The same can be done with the Graph `cloudPcAgentPool` API (beta).
-3. **Register the caller.** The Computer-Create plane includes "register trusted partner callers": a tenant admin registers the
-   principal that calls the session API. By default that is the hub identity `id-hub` (see the `SERVICE_HUB_IDENTITY_*`
-   outputs). The current procedure is in the Windows 365 for Agents GitHub documentation (`microsoft/windows-365-for-agents`).
-4. **Wire it in.** `azd env set W365_POOL_ID <poolId>`, `azd env set W365_SESSION_API <session API base URL>`, optionally
-   `azd env set COMPUTER_BACKEND w365-agents`, then `azd provision`.
+1. **Licensing and billing.** A Microsoft Intune license and an Agent 365 license in the tenant. Copilot Credits is the only billing
+   option for new customers (an existing legacy billing plan keeps working). As a Global or Billing administrator, in the Microsoft
+   365 admin center go to Copilot, Cost Management, Configuration, **+ Add spending policy**: scope **Identity**, **Specific
+   groups**, the security group that holds the agent users; under **Select agents and services** pick **Windows 365 for Agents**;
+   set limits and alerts; **Create spending policy**. A spending policy for all users with **Auto-apply new services** on already
+   covers it. Keep each agent user in one such policy.
+2. **Agent identity.** `a365 setup all --agent-name botdesk` (Agent 365 CLI, needs the Agent ID Developer role) registers an agent
+   identity blueprint and an agent identity; `a365 setup permissions mcp` (Global Administrator) grants the MCP permissions. The
+   pool and the spending policy target **agent users**.
+3. **Let the hub act as the blueprint.** Add the hub identity `id-hub` as a **federated identity credential** on the blueprint
+   (Entra admin center, the blueprint, Credentials, Federated credentials; or Graph
+   `applications/{blueprint object ID}/federatedIdentityCredentials`): issuer `https://login.microsoftonline.com/<tenant ID>/v2.0`,
+   subject the `id-hub` principal ID (see the `SERVICE_HUB_IDENTITY_*` outputs), audience `api://AzureADTokenExchange`. No secret is
+   stored. The flow is a managed identity token for `api://AzureADTokenExchange/.default`, exchanged for a blueprint token and
+   then an agent identity token ([Create agent identities](https://learn.microsoft.com/entra/agent-id/create-delete-agent-identities)).
+4. **Create a Cloud PC agent pool.** Intune admin center, Devices, Provision Cloud PCs, Provisioning policies (Agents), Create
+   policy: Cloud PC type **Non-persistent**, pool size, geography, image, and the agent users who may check out a Cloud PC. With
+   Copilot Credits you do not link a billing plan; provisioning starts once at least one assigned agent user is covered by a
+   spending policy and takes about 20 to 30 minutes. The Graph `cloudPcAgentPool` API (beta) does the same, and the pool it returns
+   has a `poolUrl`, the endpoint for check-out and check-in.
+5. **The caller is the open question.** The session API below is a *partner application* API, and the procedure to register a
+   trusted partner caller is not published on Learn: ask your Windows 365 for Agents or Microsoft account team. The documented
+   route for agents is the Agent 365 MCP gateway, `https://agent365.svc.cloud.microsoft/agents/tenants/{tenantId}/servers/mcp_W365ComputerUse`,
+   whose tools `mcp_W365ComputerUse_StartSession`, `_EndSession` and `_GetSessionDetails` manage the session. The BotDesk adapter
+   implements the session API, not the gateway; an adapter for the gateway is not built.
+6. **Wire it in.** `azd env set W365_POOL_ID <pool ID>`, `azd env set W365_SESSION_API <the origin of the pool's poolUrl, without
+   /sessions (unvalidated)>` and `azd env set W365_TOKEN_SCOPE <the scope for the session API>`. The backend requires all three,
+   and the audience is not published, so the scope has no default. Optionally `azd env set COMPUTER_BACKEND w365-agents`, then
+   `azd provision`.
 
 Runtime contract the adapter follows:
 
@@ -432,20 +455,42 @@ Applications instead of tenant-wide Graph permissions. The default identity is t
 uses a dedicated app registration instead, substitute its IDs.
 
 1. Create the bot mailbox (shared or user) and mark it, for example `CustomAttribute1 = botdesk` (or put it in an administrative unit).
-2. In Exchange Online PowerShell:
+2. In Exchange Online PowerShell, as a member of the **Organization Management** role group. The Exchange service principal is only
+   a pointer to the existing Entra one (the hub identity is already an Entra service principal). The provider reads the inbox and
+   attachments and sends mail, and never writes to the mailbox, so read and send are the only roles it needs:
 
    ```powershell
    New-ServicePrincipal -AppId <id-hub client ID> -ObjectId <id-hub principal ID> -DisplayName "BotDesk hub"
    New-ManagementScope -Name "BotDesk mailboxes" -RecipientRestrictionFilter "CustomAttribute1 -eq 'botdesk'"
-   New-ManagementRoleAssignment -App <id-hub principal ID> -Role "Application Mail.ReadWrite" -CustomResourceScope "BotDesk mailboxes"
+   New-ManagementRoleAssignment -App <id-hub principal ID> -Role "Application Mail.Read" -CustomResourceScope "BotDesk mailboxes"
    New-ManagementRoleAssignment -App <id-hub principal ID> -Role "Application Mail.Send" -CustomResourceScope "BotDesk mailboxes"
    Test-ServicePrincipalAuthorization -Identity <id-hub principal ID> -Resource botdesk@<your domain>
    ```
 
 3. **Remove any tenant-wide Graph `Mail.*` application permissions for that identity in Entra.** Exchange RBAC and Entra
    permissions are unioned, so an unscoped grant cancels the scoping.
-4. Allow 30 minutes to 2 hours for permission changes (the cache); `Test-ServicePrincipalAuthorization` bypasses the cache.
-5. `azd env set MAIL_PROVIDER graph`, `azd env set MAIL_DOMAIN <your domain>`, then `azd provision`.
+4. Allow 30 minutes to 2 hours for permission changes (the cache); `Test-ServicePrincipalAuthorization` bypasses the cache. A
+   managed identity token can also be cached by the platform for up to about a day: restart the hub revision if the new access
+   does not show up.
+5. `azd env set MAIL_PROVIDER graph`, `azd env set MAIL_DOMAIN <your domain>`, `azd env set GRAPH_MAILBOX botdesk@<your domain>`,
+   then `azd provision`. Mail for the domain must be delivered to that mailbox (its primary or alias address is in the domain).
+   The hub polls the inbox every 60 seconds by default.
+
+Sources: [Role Based Access Control for Applications in Exchange Online](https://learn.microsoft.com/exchange/permissions-exo/application-rbac).
+
+### Playwright Workspaces secret store (`foundry-browser`, preview)
+
+The portal steps (Key Vault secrets, the workspace identity with **Key Vault Secrets User**, **Settings**, **Secret stores**,
+**Create**, **Copy Secret store ID**) are in `docs/BACKENDS-MICROSOFT.md` section 3, and there is no CLI or Bicep resource for a
+store. Then `azd env set PLAYWRIGHT_SECRET_STORE_ID <store ID>` and `azd provision`; the hub sends it as the `x-ms-secret-store-id`
+header when it creates a browser session.
+
+**Open question for this deployment.** The Key Vault here has public network access disabled and is reachable only through a
+private endpoint (section 1). Learn does not say whether Playwright Workspaces can read a vault in that state. **Review + create**
+validates that the workspace identity can read each secret, so you find out when you create the store. If it is refused, either use a
+vault the workspace can reach (which this tenant's policy may not allow), or skip the store: without `PLAYWRIGHT_SECRET_STORE_ID`
+the hub reveals the secret from its own private vault and types it into the remote browser over TLS, so the value transits to
+the managed browser (`docs/BACKENDS-MICROSOFT.md`, security notes).
 
 ## 11. Hardening options
 
