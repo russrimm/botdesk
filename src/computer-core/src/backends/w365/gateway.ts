@@ -4,20 +4,24 @@
  * The Computer-Use MCP server (`mcp_W365ComputerUse`) is a tool server on the Agent 365 Tooling Gateway, and it is the documented
  * way for a custom agent to get a Cloud PC without registering as a partner of the session API:
  *  - Server URL: `https://agent365.svc.cloud.microsoft/agents/tenants/{tenantId}/servers/mcp_W365ComputerUse`
- *  - Session tools: `mcp_W365ComputerUse_StartSession` (no parameters, returns `sessionId`), `_EndSession` and `_GetSessionDetails`
- *    (both take `sessionId`). The desktop and browser tools (`click`, `take_screenshot`, ...) take no session id, so the session is
- *    tied to something other than a parameter: the MCP connection or the caller's identity. (unvalidated which; this client keeps
- *    one connection per session and never reconnects behind the caller's back, which is right either way.) Any MCP request within
- *    30 minutes keeps the session alive.
- *  - The gateway is an OAuth 2.0 protected resource with anonymous discovery metadata (RFC 9728).
+ *  - Session tools: `mcp_W365ComputerUse_StartSession` (optional `sessionKind` and `sessionProperties`; returns `sessionId`),
+ *    `_EndSession` and `_GetSessionDetails` (both take `sessionId`). Their descriptions tell callers to pass the returned `sessionId`
+ *    to every remote tool call (the desktop and browser tools: `click`, `take_screenshot`, ...); `bindGatewaySession` does that. Any
+ *    MCP request within 30 minutes keeps the session alive.
+ *  - The token is for the Windows 365 for Agents MCP application (`GATEWAY_TOKEN_SCOPE`).
  * Sources:
  *  - https://learn.microsoft.com/microsoft-copilot-studio/mcp-windows-365-agents
  *  - https://learn.microsoft.com/windows-365/agents/agent-session-lifecycle
  *  - https://learn.microsoft.com/microsoft-agent-365/developer/tooling
  *
+ * Validated on 2026-12-06 against a live tenant, up to the session: the handshake (`initialize`, `notifications/initialized`, a `GET`
+ * that the gateway answers with 405, `tools/list`), the three session tools and their schemas, and the error text of an unknown
+ * session and of a start without a Cloud PC pool. Not validated, because a started session needs a Cloud PC agent pool (which costs
+ * money): the StartSession result, the remote tools (names, schemas, `sessionId` parameter, whether they are listed before or after
+ * StartSession), and what a lost session looks like once one existed. (docs/BACKENDS-MICROSOFT.md)
+ *
  * The transport is the official MCP SDK over Streamable HTTP (as for the Playwright Workspaces back-end), with the bearer token
- * added to every request so refresh stays in the caller's token provider. Nothing here has run against the live service:
- * it is built from the documentation and tested against an in-process fake. (unvalidated)
+ * added to every request so refresh stays in the caller's token provider.
  */
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport, StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -27,7 +31,7 @@ import { BotdeskError } from '@botdesk/shared';
 import { W365Error, httpFailure } from './errors';
 import { NEVER_SENT, causeCode } from './http';
 import { toToolResult } from './mcp-post';
-import { textOf } from './results';
+import { isNoSession, summarizeToolError, textOf } from './results';
 import type { BackendLogger, McpPostClient, McpToolInfo, ToolResult } from './types';
 import { clip, isLoopbackHost, isRecord, sleep } from './util';
 
@@ -36,6 +40,16 @@ export const GATEWAY_SERVER_ID = 'mcp_W365ComputerUse';
 export const START_SESSION_TOOL = 'mcp_W365ComputerUse_StartSession';
 export const END_SESSION_TOOL = 'mcp_W365ComputerUse_EndSession';
 export const GET_SESSION_DETAILS_TOOL = 'mcp_W365ComputerUse_GetSessionDetails';
+const SESSION_TOOL_PREFIX = 'mcp_W365ComputerUse_';
+
+/**
+ * Token scope of the Windows 365 for Agents MCP server: the `audience` (an application Microsoft owns, the same in every tenant) and
+ * the `scope` of the `mcp_W365ComputerUse` entry that `GET https://agent365.svc.cloud.microsoft/agents/v2/discoverMCPServers` and
+ * `ToolingManifest.json` list, joined the way the Agent 365 SDK joins them. Validated live. The gateway's protected resource metadata
+ * names `{server URL}/.default` instead; Entra ID resolves that to the shared Agent 365 Tools application, which refuses an agent
+ * identity that was not consented to it (AADSTS65001), so the metadata is not used.
+ */
+export const GATEWAY_TOKEN_SCOPE = 'da81128c-e5b5-4f9e-8d89-50d906f107c5/Tools.ListInvoke.All';
 
 const CLIENT_INFO = { name: 'botdesk-w365-gateway', version: '0.1.0' } as const;
 const CONNECT_TIMEOUT_MS = 30_000;
@@ -297,7 +311,12 @@ export function parseSessionId(result: ToolResult): string | undefined {
 export async function startGatewaySession(mcp: McpPostClient, timeoutMs: number): Promise<{ sessionId: string }> {
   const result = await mcp.callTool(START_SESSION_TOOL, {}, { timeoutMs });
   if (result.isError) {
-    throw new W365Error(`Windows 365 for Agents could not start a session: ${clip(textOf(result) || 'no reason given', 160)}`, {
+    const text = textOf(result);
+    // Observed with no Cloud PC pool for the agent user: the service only says that the start failed and gives a correlation id.
+    const hint = /Failed to start W365 session/i.test(text)
+      ? ' Check that the agent user is assigned to a Cloud PC agent pool and that a Copilot Credits spending policy covers it.'
+      : '';
+    throw new W365Error(`Windows 365 for Agents could not start a session: ${clip(summarizeToolError(text) || 'no reason given', 240)}${hint}`, {
       tool: START_SESSION_TOOL,
       kind: 'rejected',
       executed: 'no',
@@ -310,11 +329,13 @@ export async function startGatewaySession(mcp: McpPostClient, timeoutMs: number)
   return { sessionId };
 }
 
-/** Best effort: a session that cannot be ended is evicted after 30 minutes without activity. */
+/** Best effort: a session that cannot be ended is evicted after 30 minutes without activity. A session the gateway does not know is already gone. */
 export async function endGatewaySession(mcp: McpPostClient, sessionId: string, timeoutMs: number): Promise<void> {
   const result = await mcp.callTool(END_SESSION_TOOL, { sessionId }, { timeoutMs });
   if (result.isError) {
-    throw new W365Error(`Windows 365 for Agents could not end the session: ${clip(textOf(result) || 'no reason given', 160)}`, {
+    const text = textOf(result);
+    if (isNoSession(text)) return;
+    throw new W365Error(`Windows 365 for Agents could not end the session: ${clip(summarizeToolError(text) || 'no reason given', 240)}`, {
       tool: END_SESSION_TOOL,
       kind: 'rejected',
       executed: 'maybe',
@@ -323,41 +344,32 @@ export async function endGatewaySession(mcp: McpPostClient, sessionId: string, t
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// discovery
+// remote tools
 // ---------------------------------------------------------------------------------------------------------------------
 
+const SESSION_PARAM = /^session_?id$/i;
+
 /**
- * The token scope the gateway asks for, from its OAuth protected resource metadata (RFC 9728, `GET
- * {origin}/.well-known/oauth-protected-resource{path}`, anonymous): a fully qualified scope of `scopes_supported`, preferring
- * `.default`. It never guesses from `resource`, because the token audience is the gateway application, not the server URL. When the
- * metadata names no scope, set `W365_TOKEN_SCOPE` from `ToolingManifest.json` (`audience` + `/.default`). (unvalidated)
+ * Wraps a gateway connection so that every remote tool call carries the Cloud PC session id: the descriptions of the gateway's tools
+ * say to pass the `sessionId` that `StartSession` returned to every remote tool call. The session tools (`mcp_W365ComputerUse_*`) take
+ * the id themselves and pass through. The parameter name comes from the tool's live schema: a listed tool whose schema has no such
+ * parameter gets none, and a tool that is not listed (or a catalog that could not be read) gets `sessionId`. (unvalidated: the remote
+ * tools exist only once a session does)
  */
-export async function discoverGatewayScope(gatewayUrl: string, options: { fetch?: typeof fetch; timeoutMs?: number } = {}): Promise<string> {
-  const url = new URL(assertGatewayUrl(gatewayUrl));
-  const metadataUrl = `${url.origin}/.well-known/oauth-protected-resource${url.pathname.replace(/\/+$/, '')}`;
-  let body: unknown;
-  try {
-    const response = await (options.fetch ?? fetch)(metadataUrl, {
-      headers: { accept: 'application/json' },
-      signal: AbortSignal.timeout(options.timeoutMs ?? 15_000),
-      redirect: 'error',
-    });
-    if (!response.ok) {
-      await response.body?.cancel().catch(() => undefined);
-      throw new Error(`HTTP ${response.status}`);
-    }
-    body = await response.json();
-  } catch {
-    throw new W365Error('Could not read the Agent 365 Tooling Gateway discovery metadata. Set W365_TOKEN_SCOPE to the scope of the server.', {
-      kind: 'unavailable',
-      executed: 'no',
-    });
-  }
-  const scopes = isRecord(body) && Array.isArray(body['scopes_supported']) ? body['scopes_supported'].filter((s): s is string => typeof s === 'string' && s.includes('/')) : [];
-  const preferred = scopes.find((scope) => scope.endsWith('/.default')) ?? scopes[0];
-  if (preferred) return preferred;
-  throw new W365Error('The Agent 365 Tooling Gateway discovery metadata names no scope. Set W365_TOKEN_SCOPE to the scope of the server.', {
-    kind: 'unavailable',
-    executed: 'no',
-  });
+export function bindGatewaySession(mcp: McpPostClient, sessionId: string, tools: readonly McpToolInfo[]): McpPostClient {
+  const declared = new Map(tools.map((tool) => [tool.name, tool.properties] as const));
+  const bind = (name: string, args: Record<string, unknown>): Record<string, unknown> => {
+    if (name.startsWith(SESSION_TOOL_PREFIX)) return args;
+    const properties = declared.get(name);
+    if (!properties) return { ...args, sessionId };
+    const param = properties.find((property) => SESSION_PARAM.test(property));
+    return param ? { ...args, [param]: sessionId } : args;
+  };
+  const close = mcp.close?.bind(mcp);
+  return {
+    initialize: () => mcp.initialize(),
+    listTools: () => mcp.listTools(),
+    callTool: (name, args, options) => mcp.callTool(name, bind(name, args), options),
+    ...(close ? { close } : {}),
+  };
 }

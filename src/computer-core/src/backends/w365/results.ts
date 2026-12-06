@@ -121,12 +121,35 @@ export function parseShellResult(result: ToolResult): ShellResult {
 }
 
 const STALE_SNAPSHOT = /(snapshot|ref)\b.*\b(expired|stale|unknown|not found|no longer)|\b(expired|stale)\b.*\b(snapshot|ref)\b/i;
+/** The gateway reports a session it does not know (evicted, ended or never started) as a tool error, not as an HTTP status. */
+const NO_SESSION = /No W365 session found/i;
+const GATEWAY_ERROR_WRAPPER = /^Error: Error executing tool:/i;
+
+/** Whether tool error text says the Cloud PC session is gone. Observed on the live gateway (2026-12-06). */
+export function isNoSession(text: string): boolean {
+  return NO_SESSION.test(text);
+}
+
+/**
+ * The gateway wraps tool errors as `Error: Error executing tool: Error (-32000): <reason>` and adds a `CorrelationId:` line. This keeps
+ * the reason and the correlation id (the one support asks for) and drops the wrapper; other text is returned unchanged.
+ */
+export function summarizeToolError(text: string): string {
+  const trimmed = text.trim();
+  if (!GATEWAY_ERROR_WRAPPER.test(trimmed)) return text;
+  const correlation = /CorrelationId:\s*([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})/i.exec(trimmed)?.[1];
+  const reason = (trimmed.split(/\r?\n/)[0] ?? '').replace(/^Error:\s*Error executing tool:\s*(?:Error \(-?\d+\):\s*)?/i, '').trim();
+  return `${clip(reason || 'no reason given', 160)}${correlation ? ` (correlation ID ${correlation})` : ''}`;
+}
 
 /** The error for a tool result with `isError: true`. Messages are clipped; they never include the call's arguments. */
 export function toolFailure(tool: string, result: ToolResult): W365Error {
   const text = textOf(result).trim();
+  if (isNoSession(text)) {
+    return new W365Error('The Cloud PC session was not found: it was evicted or ended.', { kind: 'session_lost', tool, executed: 'no' });
+  }
   const stale = STALE_SNAPSHOT.test(text);
-  const message = stale ? 'The element ref expired. Take a new snapshot and use a ref from it.' : text || `${tool} failed`;
+  const message = stale ? 'The element ref expired. Take a new snapshot and use a ref from it.' : summarizeToolError(text) || `${tool} failed`;
   return new W365Error(message, { kind: 'rejected', tool, executed: 'maybe' });
 }
 

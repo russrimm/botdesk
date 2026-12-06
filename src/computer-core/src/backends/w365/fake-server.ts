@@ -152,7 +152,6 @@ export class FakeW365Service {
         origin,
         token: () => this.token,
         newSession: () => this.allocate(randomUUID()),
-        probePc: () => this.makePc('probe'),
         messages: this.messages,
       },
       options.gateway,

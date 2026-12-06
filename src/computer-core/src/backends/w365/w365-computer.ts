@@ -66,14 +66,14 @@ import {
 } from './files';
 import { fillSecretIntoPage, pressEnter } from './fill-secret';
 import { FrameFeed } from './frame-feed';
-import { GatewayMcpClient, assertGatewayUrl, endGatewaySession, startGatewaySession } from './gateway';
+import { GatewayMcpClient, assertGatewayUrl, bindGatewaySession, endGatewaySession, startGatewaySession } from './gateway';
 import { MAX_NOTCHES_PER_CALL, desktopKeys, notchSteps, pixelsToNotches } from './input';
 import { HttpMcpPostClient } from './mcp-post';
 import { imageOf, parseScreenSize, parseShellResult, toolFailure } from './results';
 import { HttpSessionApi } from './session-api';
 import { ToolCatalog } from './tool-catalog';
 import type { EdgeContext } from './edge';
-import type { BackendLogger, McpPostClient, ToolResult, W365Options, W365SessionApi } from './types';
+import type { BackendLogger, McpPostClient, McpToolInfo, ToolResult, W365Options, W365SessionApi } from './types';
 import { backoffMs, clamp, imageSize, sleep } from './util';
 
 const HUMAN_CONTROL_ERROR = 'screen_controlled_by_human';
@@ -360,12 +360,14 @@ export class W365Computer implements Computer {
   }
 
   /**
-   * Gateway route: connect to the Computer-Use MCP server, `StartSession`, read the tool catalog and the desktop size. The tools
-   * take no session id, so the connection (or the caller's identity) is what ties them to the session. (unvalidated)
+   * Gateway route: connect to the Computer-Use MCP server, `StartSession`, read the tool catalog and the desktop size. The gateway's
+   * tools say to pass the session id to every remote tool call, so the client that serves the session is bound to it. (unvalidated:
+   * the remote tools, which only exist once a session does)
    */
   private async acquireViaGateway(route: GatewayRoute, staleSessionId?: string): Promise<void> {
     const mcp = this.gatewayClient(route);
     let sessionId: string | undefined;
+    let tools: McpToolInfo[];
     let catalog: ToolCatalog;
     try {
       await mcp.initialize();
@@ -377,7 +379,8 @@ export class W365Computer implements Computer {
         );
       }
       sessionId = (await this.withRetry('start session', () => startGatewaySession(mcp, route.startTimeoutMs), false)).sessionId;
-      catalog = new ToolCatalog(await mcp.listTools().catch(() => []));
+      tools = await mcp.listTools().catch(() => []);
+      catalog = new ToolCatalog(tools);
       if (catalog.known && !catalog.has('take_screenshot')) {
         this.log('warn', 'The Computer-Use MCP server does not list take_screenshot; its tool names may differ from the documentation');
       }
@@ -390,7 +393,7 @@ export class W365Computer implements Computer {
       await this.release(sessionId, mcp);
       throw new W365Error('The Cloud PC was stopped.', { kind: 'session_lost', executed: 'no' });
     }
-    await this.activate(mcp, catalog, { sessionId, computerUrl: undefined, computerId: undefined, screenshareUrl: undefined });
+    await this.activate(bindGatewaySession(mcp, sessionId, tools), catalog, { sessionId, computerUrl: undefined, computerId: undefined, screenshareUrl: undefined });
   }
 
   /** Makes a started session current and reads the desktop size. */

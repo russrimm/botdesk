@@ -174,8 +174,8 @@ const gatewaySetups = new WeakMap<HubContext, Promise<GatewaySetup>>();
 
 /**
  * The gateway URL and the agent user's token provider, shared by every computer of the hub: the agent user is one principal, so its
- * token is exchanged and refreshed once. A setup failure (a bad id, or a gateway whose scope cannot be discovered) answers
- * `computer_unavailable` with the reason, and is retried on the next start.
+ * token is exchanged and refreshed once. A setup failure (a malformed id) answers `computer_unavailable` with the reason, and is
+ * retried on the next start.
  */
 function gatewaySetup(hub: HubContext, deps: BackendDeps): Promise<GatewaySetup> {
   return memo(gatewaySetups, hub, async () => {
@@ -190,13 +190,12 @@ function gatewaySetup(hub: HubContext, deps: BackendDeps): Promise<GatewaySetup>
     const [core, { DefaultAzureCredential }] = await Promise.all([deps.core(), deps.identity()]);
     try {
       const url = gatewayUrl ?? core.gatewayUrlFor(tenantId as string);
-      const scope = tokenScope ?? (await core.discoverGatewayScope(url));
       const tokens = core.agentUserTokens({
         tenantId: tenantId as string,
         blueprintId: blueprintId as string,
         agentIdentityId: agentIdentityId as string,
         agentUser: agentUser as string,
-        scope,
+        scope: tokenScope ?? core.GATEWAY_TOKEN_SCOPE,
         // The managed identity is the blueprint's federated credential: the token it gets for this audience is the client assertion.
         getAssertion: core.cachedToken(new DefaultAzureCredential(), core.TOKEN_EXCHANGE_SCOPE),
         logger: (level, message, meta) => hub.log[level]({ backend: 'w365-agents', ...meta }, message),

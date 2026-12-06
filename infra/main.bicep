@@ -79,14 +79,14 @@ param w365PoolId string = ''
 @description('Windows 365 for Agents session API endpoint (W365_SESSION_API).')
 param w365SessionApi string = ''
 
-@description('Token scope the hub requests for the Windows 365 for Agents session API (W365_TOKEN_SCOPE). The audience is not published: use the value Microsoft gives you. On the gateway route it is the scope of the Agent 365 Tooling Gateway (the audience from ToolingManifest.json plus /.default); empty reads it from the gateway discovery metadata.')
+@description('Token scope the hub requests for Windows 365 for Agents (W365_TOKEN_SCOPE). Session API route: the audience is not published, so use the value Microsoft gives you. Gateway route: the audience and scope of mcp_W365ComputerUse in ToolingManifest.json; empty means the Windows 365 for Agents MCP scope da81128c-e5b5-4f9e-8d89-50d906f107c5/Tools.ListInvoke.All.')
 param w365TokenScope string = ''
 
 @allowed([
   'session-api'
   'gateway'
 ])
-@description('How the hub reaches Windows 365 for Agents (W365_ROUTE). session-api: the partner session API. gateway: the Computer-Use MCP server on the Agent 365 Tooling Gateway, as an Entra agent user (unvalidated: needs the three agent settings below and the Agent 365 permissions).')
+@description('How the hub reaches Windows 365 for Agents (W365_ROUTE). session-api: the partner session API. gateway: the Computer-Use MCP server on the Agent 365 Tooling Gateway, as an Entra agent user (needs the three agent settings below; docs/INFRA.md section 10 and scripts/w365-agent-setup.ps1 set them up).')
 param w365Route string = 'session-api'
 
 @description('Application (client) ID of the agent identity blueprint (W365_BLUEPRINT_ID). The hub managed identity must be a federated identity credential on the blueprint. Gateway route only.')

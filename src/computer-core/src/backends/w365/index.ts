@@ -23,7 +23,7 @@ export type {
 } from './types';
 export { HttpSessionApi } from './session-api';
 export { HttpMcpPostClient } from './mcp-post';
-export { GATEWAY_ORIGIN, GATEWAY_SERVER_ID, GatewayMcpClient, discoverGatewayScope, gatewayUrlFor } from './gateway';
+export { GATEWAY_ORIGIN, GATEWAY_SERVER_ID, GATEWAY_TOKEN_SCOPE, GatewayMcpClient, bindGatewaySession, gatewayUrlFor } from './gateway';
 export type { GatewayMcpConfig } from './gateway';
 export { TOKEN_EXCHANGE_SCOPE, agentUserTokens } from './agent-auth';
 export type { AgentUserTokenConfig, AgentUserTokenProvider } from './agent-auth';

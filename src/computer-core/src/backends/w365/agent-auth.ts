@@ -14,14 +14,15 @@
  *    Agentic User token yourself")
  *  - https://learn.microsoft.com/entra/agent-id/agent-autonomous-app-oauth-flow
  *  - https://microsoft.github.io/entrabot/architecture/identity-and-token-flow/ (a Microsoft reference implementation, which also sends
- *    `requested_token_use=on_behalf_of` in step 3; the Teams appendix does not. It is sent here because the working implementation
- *    sends it. Unvalidated whether the service needs it.)
+ *    `requested_token_use=on_behalf_of` in step 3; Microsoft Entra ID does not need it, so it is left out.)
  * Microsoft recommends its SDKs (Microsoft.Identity.Web, the Entra ID Auth SDK sidecar) over hand-built requests. This module exists
  * because the hub is Node.js and the Teams appendix documents the requests for self-implementers; any other provider with the same
  * `() => Promise<string>` shape (for example one backed by the sidecar) can replace it. A single-instance blueprint (its client id is
  * the agent identity's) uses a different request and is refused. A delegated grant must authorize the agent identity to act as the
- * agent user for the resource. Nothing here has run against a tenant: it is built from the documentation and tested against a fake
- * token endpoint. (unvalidated)
+ * agent user for the resource.
+ * Validated on 2026-12-06 against a live tenant: all three requests, for the scope of the Windows 365 for Agents MCP application
+ * (`{audience}/Tools.ListInvoke.All`), with a temporary client secret in place of the managed identity assertion in the first one. The
+ * managed identity as the blueprint's federated credential has not been exercised yet. (docs/BACKENDS-MICROSOFT.md)
  *
  * Tokens are never logged and never appear in errors.
  */
@@ -228,7 +229,6 @@ export function agentUserTokens(config: AgentUserTokenConfig): AgentUserTokenPro
       client_assertion: blueprint.token,
       [settings.userParam]: settings.agentUser,
       user_federated_identity_credential: agentIdentity.token,
-      requested_token_use: 'on_behalf_of',
     });
   }
 

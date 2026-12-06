@@ -1,31 +1,29 @@
 /**
  * Test double: the Computer-Use MCP server of the Agent 365 Tooling Gateway (`mcp_W365ComputerUse`) in front of the fake Cloud PC
- * (`FakeCloudPc`). It is mounted by `FakeW365Service` (`fake.gateway`, `fake.gatewayUrl`). Behavior implemented as documented:
+ * (`FakeCloudPc`). It is mounted by `FakeW365Service` (`fake.gateway`, `fake.gatewayUrl`). Behavior as observed on the live gateway
+ * (2026-12-06):
  *  - Streamable HTTP at `/agents/tenants/{tenantId}/servers/mcp_W365ComputerUse`: POST carries one JSON-RPC message and is answered
  *    with JSON or one server-sent event; `initialize` issues an `Mcp-Session-Id` that later requests must repeat (404 once the
  *    session is unknown or ended, 400 when it is missing); GET answers 405 (no server-initiated stream); DELETE ends the MCP session.
- *  - `mcp_W365ComputerUse_StartSession` (no parameters, returns `sessionId`), `_EndSession` and `_GetSessionDetails` (take
- *    `sessionId`), then the desktop and Edge tools of the Cloud PC. Those tools take no session id. The documentation does not say
- *    what ties them to a session, so this fake models the MCP session (or, when stateless, the caller's token).
- *  - OAuth protected resource metadata (RFC 9728) at `/.well-known/oauth-protected-resource{path}`; a 401 carries `WWW-Authenticate`.
- * What the documentation does not say is a guess: the binding above, the shape of the StartSession result, whether `tools/list` works
- * before StartSession (it does here), and how a lost Cloud PC session is reported (HTTP 404, as for any unknown session, which is what
- * the session lifecycle page documents for the per-session endpoint). (unvalidated)
+ *  - `tools/list` names only the three session tools until a session exists: `mcp_W365ComputerUse_StartSession` (optional
+ *    `sessionKind` and `sessionProperties`, returns `sessionId`), `_EndSession` and `_GetSessionDetails` (take `sessionId`).
+ *  - A session the gateway does not know (never started, ended or evicted) is a tool error, "No W365 session found", not an HTTP status.
+ * What nobody has seen yet (it needs a Cloud PC pool) is a guess: the shape of the StartSession result, that the remote tools (the
+ * desktop and Edge tools of the Cloud PC) are listed once a session exists, and that they take the `sessionId` (the tool descriptions
+ * of the gateway say to pass it to every remote tool call). (unvalidated)
  */
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { UnknownToolError } from './fake-desktop';
-import type { FakeCloudPc, ToolOutput } from './fake-desktop';
+import type { ToolOutput } from './fake-desktop';
 import type { FakeSession, RecordedMcp } from './fake-server';
 
 export interface FakeGatewayOptions {
   /** Tenant id of the server URL. */
   tenantId?: string;
-  /** `scopes_supported` of the discovery metadata. */
-  scopes?: string[];
   /** How `StartSession` reports the id: structured content (default), a JSON text part, plain text, or not at all (`none`). */
   startSessionFormat?: 'structured' | 'json' | 'text' | 'none';
-  /** No `Mcp-Session-Id` is issued: the Cloud PC session is bound to the caller's token instead. */
+  /** No `Mcp-Session-Id` is issued. */
   stateless?: boolean;
   /** `sse`: every answer is a single server-sent event. */
   format?: 'json' | 'sse';
@@ -37,8 +35,6 @@ export interface GatewayContext {
   token: () => string;
   /** Allocates a Cloud PC session (what `StartSession` does). */
   newSession: () => FakeSession;
-  /** A Cloud PC that is not a session, for `tools/list` before `StartSession`. */
-  probePc: () => FakeCloudPc;
   /** Shared with the service so `calls()` and `methods()` cover both routes. */
   messages: RecordedMcp[];
 }
@@ -69,19 +65,38 @@ interface HttpRule {
   when?: (message: { method: string; tool?: string }) => boolean;
 }
 
+const NO_SESSION_START = 'Error: Error executing tool: Error (-32000): No W365 session found. Call mcp_W365ComputerUse_StartSession first.';
+const NO_SESSION_END = 'Error: Error executing tool: Error (-32000): No W365 session found. It may already be ended or expired.';
+
 const SESSION_TOOLS = [
-  { name: 'mcp_W365ComputerUse_StartSession', description: 'Starts a Windows 365 Computer Use session.', inputSchema: { type: 'object', properties: {} } },
+  {
+    name: 'mcp_W365ComputerUse_StartSession',
+    description: 'Starts a W365 Computer Use session and returns a sessionId.',
+    inputSchema: {
+      type: 'object',
+      properties: { sessionKind: { type: 'string', enum: ['local', 'human', 'agentic'] }, sessionProperties: { type: 'object' } },
+      required: [],
+    },
+  },
   {
     name: 'mcp_W365ComputerUse_EndSession',
-    description: 'Ends a Windows 365 Computer Use session.',
+    description: 'Ends the specified W365 Computer Use session and releases its Cloud PC resources.',
     inputSchema: { type: 'object', properties: { sessionId: { type: 'string' } }, required: ['sessionId'] },
   },
   {
     name: 'mcp_W365ComputerUse_GetSessionDetails',
-    description: 'Returns metadata of one session.',
+    description: 'Returns metadata for one W365 Computer Use session identified by sessionId.',
     inputSchema: { type: 'object', properties: { sessionId: { type: 'string' } }, required: ['sessionId'] },
   },
 ];
+
+type ToolSpec = { name: string; description: string; inputSchema: Record<string, unknown> };
+
+/** A remote tool as the gateway lists it: the tool of the Cloud PC, with the session id it needs. */
+function withSessionId(tool: ToolSpec): ToolSpec {
+  const schema = tool.inputSchema as { properties?: Record<string, unknown>; required?: string[] };
+  return { ...tool, inputSchema: { ...schema, type: 'object', properties: { sessionId: { type: 'string' }, ...schema.properties }, required: [...(schema.required ?? []), 'sessionId'] } };
+}
 
 async function readBody(req: IncomingMessage): Promise<string> {
   return new Promise<string>((resolve, reject) => {
@@ -111,8 +126,6 @@ export class FakeGateway {
   readonly started: FakeSession[] = [];
   /** `sessionId` argument of every `EndSession` call. */
   readonly endCalls: string[] = [];
-  /** Every discovery request. */
-  discoveryRequests = 0;
 
   private readonly startFailures: StartFailure[] = [];
   private readonly httpRules: HttpRule[] = [];
@@ -135,10 +148,6 @@ export class FakeGateway {
 
   get url(): string {
     return `${this.context.origin}${this.path}`;
-  }
-
-  get metadataPath(): string {
-    return `/.well-known/oauth-protected-resource${this.path}`;
   }
 
   /** The next `times` `StartSession` calls come back as a tool error with this text. */
@@ -176,16 +185,6 @@ export class FakeGateway {
   /** Returns false for paths that are not the gateway's. */
   async handle(req: IncomingMessage, res: ServerResponse, url: URL, headers: Record<string, string>): Promise<boolean> {
     const method = req.method ?? 'GET';
-    if (url.pathname === this.metadataPath && method === 'GET') {
-      this.discoveryRequests += 1;
-      this.json(res, 200, {
-        resource: this.url,
-        authorization_servers: [`https://login.microsoftonline.com/${this.tenantId}/v2.0`],
-        scopes_supported: this.options.scopes ?? ['api://agent365-test-audience/.default'],
-        bearer_methods_supported: ['header'],
-      });
-      return true;
-    }
     if (!/^\/agents\/tenants\/[^/]+\/servers\/mcp_W365ComputerUse$/.test(url.pathname)) return false;
     if (url.pathname !== this.path) {
       this.json(res, 404, { error: 'unknown tenant or server' });
@@ -210,7 +209,7 @@ export class FakeGateway {
   }
 
   private unauthorized(res: ServerResponse): void {
-    this.json(res, 401, { error: 'unauthorized' }, { 'www-authenticate': `Bearer resource_metadata="${this.context.origin}${this.metadataPath}"` });
+    this.json(res, 401, { error: 'unauthorized' }, { 'www-authenticate': 'Bearer' });
   }
 
   private reply(res: ServerResponse, id: number | string | undefined, payload: { result: unknown } | { error: { code: number; message: string } }, extra: Record<string, string> = {}): void {
@@ -279,8 +278,6 @@ export class FakeGateway {
       if (!state || state.ended) return this.json(res, 404, { error: 'session not found' });
     }
     if (!state) return this.json(res, 400, { error: 'not initialized' });
-    // An evicted Cloud PC session is reported like any unknown session.
-    if (body.method !== 'initialize' && state.session?.evicted) return this.json(res, 404, { error: 'session not found' });
     if (state.session) message.computerId = state.session.computerId;
     await this.dispatch(res, state, body, message);
   }
@@ -312,8 +309,9 @@ export class FakeGateway {
         return this.reply(res, id, { result: {} });
       case 'tools/list': {
         if (state.handshake < 2) return this.reply(res, id, { error: { code: -32002, message: 'The session is not initialized.' } });
-        const pc = state.session?.pc ?? this.context.probePc();
-        return this.reply(res, id, { result: { tools: [...SESSION_TOOLS, ...pc.list()] } });
+        // Until a session exists only the session tools are listed (live); the remote tools of the Cloud PC follow StartSession.
+        const remote = state.session && !state.session.released ? state.session.pc.list().map(withSessionId) : [];
+        return this.reply(res, id, { result: { tools: [...SESSION_TOOLS, ...remote] } });
       }
       case 'tools/call': {
         if (state.handshake < 2) return this.reply(res, id, { error: { code: -32002, message: 'The session is not initialized.' } });
@@ -358,7 +356,7 @@ export class FakeGateway {
         const sessionId = typeof args['sessionId'] === 'string' ? args['sessionId'] : '';
         this.endCalls.push(sessionId);
         const session = this.started.find((candidate) => candidate.id === sessionId);
-        if (!session || session.released) return errorResult('Session not found.');
+        if (!session || session.released || session.evicted) return errorResult(NO_SESSION_END);
         session.released = true;
         if (state.session === session) state.session = undefined;
         return { content: [{ type: 'text', text: 'Session ended.' }] };
@@ -366,16 +364,18 @@ export class FakeGateway {
       case 'mcp_W365ComputerUse_GetSessionDetails': {
         const sessionId = typeof args['sessionId'] === 'string' ? args['sessionId'] : '';
         const session = this.started.find((candidate) => candidate.id === sessionId);
-        if (!session) return errorResult('Session not found.');
+        if (!session || session.evicted) return errorResult(NO_SESSION_START);
         return { content: [{ type: 'text', text: JSON.stringify({ sessionId, status: session.released ? 'Ended' : 'Active' }) }] };
       }
       default: {
-        const session = state.session;
-        if (!session || session.released) return errorResult('No active session. Call mcp_W365ComputerUse_StartSession first.');
+        // The remote tools take the session id; the connection does not tie them to a session.
+        const { sessionId, ...rest } = args;
+        const session = typeof sessionId === 'string' ? this.started.find((candidate) => candidate.id === sessionId) : undefined;
+        if (!session || session.released || session.evicted) return errorResult(NO_SESSION_START);
         message.computerId = session.computerId;
         const wait = this.delays.get(tool);
         if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
-        return toMcpResult(await session.pc.call(tool, args));
+        return toMcpResult(await session.pc.call(tool, rest));
       }
     }
   }

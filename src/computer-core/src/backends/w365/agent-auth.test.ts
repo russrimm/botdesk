@@ -201,7 +201,6 @@ describe('agentUserTokens: the documented three-step exchange', () => {
       client_assertion: 'fake-blueprint-token-1',
       user_id: USER_OID,
       user_federated_identity_credential: 'fake-identity-token-1',
-      requested_token_use: 'on_behalf_of',
     });
   });
 

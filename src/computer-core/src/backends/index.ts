@@ -27,6 +27,7 @@ export {
   DEFAULT_TOOL_NAMES,
   GATEWAY_ORIGIN,
   GATEWAY_SERVER_ID,
+  GATEWAY_TOKEN_SCOPE,
   GatewayMcpClient,
   HttpMcpPostClient,
   HttpSessionApi,
@@ -34,7 +35,7 @@ export {
   W365Computer,
   W365Error,
   agentUserTokens,
-  discoverGatewayScope,
+  bindGatewaySession,
   gatewayUrlFor,
 } from './w365';
 export type {

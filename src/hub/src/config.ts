@@ -54,9 +54,9 @@ const EnvSchema = z.object({
   W365_POOL_ID: z.string().optional(),
   W365_SESSION_API: z.string().url().optional(),
   /**
-   * Token scope the Windows 365 for Agents session API expects. Not published, so it has no default. On the `gateway` route it is the
-   * scope of the Agent 365 Tooling Gateway (`audience` + `/.default` from `ToolingManifest.json`); when unset it is read from the
-   * gateway's discovery metadata.
+   * Token scope for Windows 365 for Agents. Session API route: not published, so it has no default. `gateway` route: the audience and
+   * scope of `mcp_W365ComputerUse` in `ToolingManifest.json`; when unset it is the Windows 365 for Agents MCP scope
+   * (`GATEWAY_TOKEN_SCOPE` in computer-core).
    */
   W365_TOKEN_SCOPE: z.string().optional(),
   /**

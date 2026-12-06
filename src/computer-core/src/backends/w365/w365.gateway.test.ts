@@ -3,11 +3,12 @@ import type { ComputerEvent } from '@botdesk/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 import { W365Error } from './errors';
 import { FakeW365Service } from './fake-server';
-import { GatewayMcpClient, discoverGatewayScope, gatewayUrlFor, parseSessionId } from './gateway';
+import { GatewayMcpClient, bindGatewaySession, endGatewaySession, gatewayUrlFor, parseSessionId, startGatewaySession } from './gateway';
 import type { GatewayMcpConfig } from './gateway';
 import { TOKEN, createW365Harness, waitFor } from './harness';
 import type { W365Harness } from './harness';
-import type { ToolResult } from './types';
+import { isNoSession, summarizeToolError, textOf } from './results';
+import type { McpPostClient, ToolResult } from './types';
 import { W365Computer } from './w365-computer';
 
 const START = 'mcp_W365ComputerUse_StartSession';
@@ -92,6 +93,17 @@ describe('W365Computer on the gateway route: start, tools and stop', () => {
     expect(await computer.act(screen.id, [{ type: 'click', x: 100, y: 100 }])).toEqual({ ok: true });
     expect(fake.pc.events).toHaveLength(1);
     expect(fake.calls('click')).toHaveLength(1);
+  });
+
+  it('passes the session id to every remote tool call, but not to StartSession', async () => {
+    const { computer, fake } = await setup();
+    const screen = await computer.openScreen({ kind: 'desktop' });
+    await computer.screenshot(screen.id);
+    await computer.act(screen.id, [{ type: 'click', x: 10, y: 10 }]);
+    const sessionId = fake.gateway.started[0]?.id;
+    expect(sessionId).toBeDefined();
+    expect(fake.calls(START)[0]?.args).toEqual({});
+    for (const tool of ['get_screen_size', 'take_screenshot', 'click']) expect(fake.calls(tool)[0]?.args).toMatchObject({ sessionId });
   });
 
   it('drives Edge by snapshot and ref', async () => {
@@ -337,12 +349,26 @@ describe('W365Computer on the gateway route: a lost session', () => {
     expect((await computer.status()).state).toBe('running');
   });
 
-  it('re-acquires when the Cloud PC session itself was evicted', async () => {
-    const { computer, fake } = await setup();
+  it('re-acquires when the gateway no longer knows the Cloud PC session (a tool error, not an HTTP status), and ends the lost one without complaint', async () => {
+    const { computer, fake, logs } = await setup();
     const screen = await computer.openScreen({ kind: 'desktop' });
+    const lostSessionId = fake.gateway.started[0]?.id;
     fake.evict();
     expect((await computer.screenshot(screen.id)).width).toBe(1280);
     expect(fake.gateway.started).toHaveLength(2);
+    expect(fake.gateway.endCalls).toEqual([lostSessionId]);
+    expect(logs.filter((entry) => /could not be ended|EndSession failed/.test(entry.message))).toEqual([]);
+    expect((await computer.status()).state).toBe('running');
+  });
+
+  it('stops quietly when the gateway no longer knows the session', async () => {
+    const { computer, fake, logs } = await setup();
+    await computer.start();
+    fake.evict();
+    await computer.stop();
+    expect(fake.gateway.endCalls).toHaveLength(1);
+    expect(logs.some((entry) => entry.level === 'warn')).toBe(false);
+    expect((await computer.status()).state).toBe('stopped');
   });
 
   it('still starts a new session when the lost one cannot be ended', async () => {
@@ -432,13 +458,27 @@ describe('GatewayMcpClient', () => {
     return { client, fake: service };
   }
 
-  it('lists the session tools and the Cloud PC tools with their parameter names', async () => {
+  it('lists only the session tools until a session exists, then the Cloud PC tools with the session id they need', async () => {
     const { client } = await connect();
     await client.initialize();
-    const tools = await client.listTools();
-    expect(tools.find((tool) => tool.name === END)).toEqual({ name: END, properties: ['sessionId'], required: ['sessionId'] });
-    expect(tools.find((tool) => tool.name === START)).toEqual({ name: START, properties: [] });
-    expect(tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(['mcp_W365ComputerUse_GetSessionDetails', 'take_screenshot', 'click']));
+    const before = await client.listTools();
+    expect(before.map((tool) => tool.name).sort()).toEqual(['mcp_W365ComputerUse_EndSession', 'mcp_W365ComputerUse_GetSessionDetails', START]);
+    expect(before.find((tool) => tool.name === END)).toEqual({ name: END, properties: ['sessionId'], required: ['sessionId'] });
+    expect(before.find((tool) => tool.name === START)).toEqual({ name: START, properties: ['sessionKind', 'sessionProperties'], required: [] });
+    await client.callTool(START, {});
+    const after = await client.listTools();
+    expect(after.map((tool) => tool.name)).toEqual(expect.arrayContaining(['mcp_W365ComputerUse_GetSessionDetails', 'take_screenshot', 'click']));
+    expect(after.find((tool) => tool.name === 'click')?.properties).toEqual(expect.arrayContaining(['sessionId', 'x', 'y']));
+    await client.close();
+  });
+
+  it('answers a remote tool call without a known session id with the tool error the live gateway gives', async () => {
+    const { client } = await connect();
+    await client.initialize();
+    await client.callTool(START, {});
+    const result = await client.callTool('take_screenshot', {});
+    expect(result.isError).toBe(true);
+    expect(isNoSession(JSON.stringify(result.content))).toBe(true);
     await client.close();
   });
 
@@ -497,9 +537,9 @@ describe('GatewayMcpClient', () => {
   it('maps a deadline to timeout with executed=maybe', async () => {
     const { client, fake } = await connect({ timeoutMs: 80 });
     await client.initialize();
-    await client.callTool(START, {});
+    const sessionId = parseSessionId(await client.callTool(START, {}));
     fake.gateway.delay('get_screen_size', 600);
-    await expect(client.callTool('get_screen_size', {})).rejects.toMatchObject({ kind: 'timeout', detail: { executed: 'maybe' } });
+    await expect(client.callTool('get_screen_size', { sessionId })).rejects.toMatchObject({ kind: 'timeout', detail: { executed: 'maybe' } });
     await client.close();
   });
 
@@ -513,8 +553,8 @@ describe('GatewayMcpClient', () => {
   it('maps an unknown tool to rejected and a JSON-RPC refusal never carries request arguments', async () => {
     const { client } = await connect();
     await client.initialize();
-    await client.callTool(START, {});
-    const failure = await client.callTool('no_such_tool', { secret: 'hunter2-fake' }).catch((error: unknown) => error);
+    const sessionId = parseSessionId(await client.callTool(START, {}));
+    const failure = await client.callTool('no_such_tool', { sessionId, secret: 'hunter2-fake' }).catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(W365Error);
     expect((failure as W365Error).kind).toBe('rejected');
     expect((failure as W365Error).message).not.toContain('hunter2-fake');
@@ -549,35 +589,93 @@ describe('gateway helpers', () => {
     });
   });
 
-  describe('discoverGatewayScope', () => {
-    let service: FakeW365Service | undefined;
-    afterEach(async () => {
-      await service?.close();
-      service = undefined;
+  describe('gateway tool errors', () => {
+    const live = (reason: string): ToolResult =>
+      result(
+        [
+          { text: `Error: Error executing tool: Error (-32000): ${reason}\r\nCorrelationId: 173590b2-380b-47a9-8d3b-9852f36802cc, TimeStamp: 2026-12-06_23:02:29` },
+          { text: 'CorrelationId: 173590b2-380b-47a9-8d3b-9852f36802cc, TimeStamp: 2026-12-06_23:02:29' },
+        ],
+        { isError: true },
+      );
+    const client = (reply: ToolResult): McpPostClient => ({ initialize: async () => undefined, listTools: async () => [], callTool: async () => reply });
+
+    it('keeps the reason and the correlation id and drops the wrapper, and leaves other text alone', () => {
+      expect(summarizeToolError(textOf(live('Failed to start W365 session. Try again.')))).toBe(
+        'Failed to start W365 session. Try again. (correlation ID 173590b2-380b-47a9-8d3b-9852f36802cc)',
+      );
+      expect(summarizeToolError('Element e7 not found.')).toBe('Element e7 not found.');
     });
 
-    it('reads the scope from the protected resource metadata, anonymously', async () => {
-      const fake = await FakeW365Service.start({ token: TOKEN, gateway: { scopes: ['openid', 'api://agent365-test-audience/.default'] } });
-      service = fake;
-      expect(await discoverGatewayScope(fake.gatewayUrl)).toBe('api://agent365-test-audience/.default');
-      expect(fake.gateway.discoveryRequests).toBe(1);
-      expect(fake.requests.find((request) => request.path === fake.gateway.metadataPath)?.headers['authorization']).toBeUndefined();
+    it('recognizes an unknown session', () => {
+      expect(isNoSession('Error: Error executing tool: Error (-32000): No W365 session found. It may already be ended or expired.')).toBe(true);
+      expect(isNoSession('The Cloud PC did not answer in time.')).toBe(false);
     });
 
-    it('does not guess a scope when the metadata names none', async () => {
-      service = await FakeW365Service.start({ token: TOKEN, gateway: { scopes: [] } });
-      await expect(discoverGatewayScope(service.gatewayUrl)).rejects.toMatchObject({ message: expect.stringMatching(/Set W365_TOKEN_SCOPE/) });
-    });
-
-    it('tells the operator what to do when the metadata cannot be read', async () => {
-      service = await FakeW365Service.start({ token: TOKEN });
-      const failure = await discoverGatewayScope(`${service.origin}/agents/tenants/another-tenant/servers/mcp_W365ComputerUse`).catch((error: unknown) => error);
+    it('explains a StartSession that failed like the one on a tenant without an agent pool', async () => {
+      const failure = await startGatewaySession(client(live('Failed to start W365 session. Try again or contact support with the correlation ID.')), 1000).catch((error: unknown) => error);
       expect(failure).toBeInstanceOf(W365Error);
-      expect((failure as W365Error).message).toMatch(/Set W365_TOKEN_SCOPE/);
+      expect((failure as W365Error).message).toMatch(/could not start a session: Failed to start W365 session\..*\(correlation ID 173590b2-380b-47a9-8d3b-9852f36802cc\)/);
+      expect((failure as W365Error).message).toMatch(/assigned to a Cloud PC agent pool.*spending policy/);
+      expect((failure as W365Error).message).not.toMatch(/Error executing tool/);
     });
 
-    it('refuses a non-https gateway', async () => {
-      await expect(discoverGatewayScope('http://agent365.example/agents/tenants/t/servers/mcp_W365ComputerUse')).rejects.toBeInstanceOf(BotdeskError);
+    it('treats EndSession of a session the gateway does not know as done', async () => {
+      await expect(endGatewaySession(client(live('No W365 session found. It may already be ended or expired.')), 'gone', 1000)).resolves.toBeUndefined();
+      await expect(endGatewaySession(client(live('The Cloud PC is busy.')), 'busy', 1000)).rejects.toMatchObject({ kind: 'rejected' });
+    });
+  });
+
+  describe('bindGatewaySession', () => {
+    const SESSION = 'session-1';
+    function recorder(): { mcp: McpPostClient; calls: { name: string; args: Record<string, unknown> }[] } {
+      const calls: { name: string; args: Record<string, unknown> }[] = [];
+      const mcp: McpPostClient = {
+        initialize: async () => undefined,
+        listTools: async () => [],
+        callTool: async (name, args) => {
+          calls.push({ name, args });
+          return { isError: false, content: [] };
+        },
+        close: async () => undefined,
+      };
+      return { mcp, calls };
+    }
+
+    it('passes the session id to the remote tools under the name their schema declares, and never to the session tools', async () => {
+      const { mcp, calls } = recorder();
+      const bound = bindGatewaySession(mcp, SESSION, [
+        { name: 'click', properties: ['x', 'y', 'sessionId'] },
+        { name: 'type_text', properties: ['text', 'session_id'] },
+        { name: START, properties: ['sessionKind', 'sessionProperties'] },
+      ]);
+      await bound.callTool('click', { x: 1, y: 2 });
+      await bound.callTool('type_text', { text: 'hi' });
+      await bound.callTool(START, {});
+      await bound.callTool(END, { sessionId: 'other' });
+      expect(calls).toEqual([
+        { name: 'click', args: { x: 1, y: 2, sessionId: SESSION } },
+        { name: 'type_text', args: { text: 'hi', session_id: SESSION } },
+        { name: START, args: {} },
+        { name: END, args: { sessionId: 'other' } },
+      ]);
+    });
+
+    it('sends nothing to a tool whose schema has no session parameter, and sessionId to a tool it does not know', async () => {
+      const { mcp, calls } = recorder();
+      const bound = bindGatewaySession(mcp, SESSION, [{ name: 'get_screen_size', properties: [] }]);
+      await bound.callTool('get_screen_size', {});
+      await bound.callTool('take_screenshot', {});
+      expect(calls.map((call) => call.args)).toEqual([{}, { sessionId: SESSION }]);
+    });
+
+    it('sends sessionId when the catalog could not be read, and passes close through', async () => {
+      const { mcp, calls } = recorder();
+      const bound = bindGatewaySession(mcp, SESSION, []);
+      await bound.callTool('click', { x: 1 });
+      expect(calls[0]?.args).toEqual({ x: 1, sessionId: SESSION });
+      await expect(bound.close?.()).resolves.toBeUndefined();
+      expect(bindGatewaySession({ initialize: mcp.initialize, listTools: mcp.listTools, callTool: mcp.callTool }, SESSION, []).close).toBeUndefined();
     });
   });
 });
