@@ -9,6 +9,7 @@ coverage/
 .azure/*/
 !.azure/deployment-plan.md
 .copilot-azure/
+.impeccable/
 test-results/
 playwright-report/
 tests/e2e/.results/
