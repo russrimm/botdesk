@@ -79,6 +79,9 @@ param w365PoolId string = ''
 @description('Windows 365 for Agents session API endpoint (W365_SESSION_API).')
 param w365SessionApi string = ''
 
+@description('Token scope the hub requests for the Windows 365 for Agents session API (W365_TOKEN_SCOPE). The audience is not published: use the value Microsoft gives you.')
+param w365TokenScope string = ''
+
 @allowed([
   'local'
   'graph'
@@ -86,6 +89,9 @@ param w365SessionApi string = ''
 param mailProvider string = 'local'
 
 param mailDomain string = 'mail.botdesk.local'
+
+@description('Mailbox (user principal name or object id) the Graph mail provider reads and sends as (GRAPH_MAILBOX). Needed when mailProvider is graph.')
+param graphMailbox string = ''
 
 // ---- Written back by the postprovision hook -----------------------------------------------------------------------
 @description('Client ID of the Entra app registration (ENTRA_CLIENT_ID). Set by the hook; empty on the first provision.')
@@ -456,8 +462,10 @@ module hub 'modules/hub-app.bicep' = {
     playwrightStoreId: playwrightStoreId
     w365PoolId: w365PoolId
     w365SessionApi: w365SessionApi
+    w365TokenScope: w365TokenScope
     mailProvider: mailProvider
     mailDomain: mailDomain
+    graphMailbox: graphMailbox
     entraClientId: entraClientId
     authExcludedPaths: authExcludedPaths
     authUnauthenticatedAction: authUnauthenticatedAction
