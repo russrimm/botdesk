@@ -285,7 +285,7 @@ Greenfield — components are planned, not detected.
 | `scripts/{pre,post}provision.{ps1,sh}` | Hooks: read-only checks; Entra app (Microsoft Graph REST), Key Vault secrets (ARM), computer image build, sandbox/session wiring | ✅ (PowerShell run live; bash parsed, dry-run and its REST helpers tested against a mock server) |
 | `infra/modules/network.bicep`, `private-endpoint.bicep` | Virtual network, private DNS zones, private endpoints (added during deployment) | ✅ (deployed) |
 | `src/hub/Dockerfile` | Hub image (hub + built web) | ✅ (built in ACR Tasks and deployed) |
-| `src/computer-server/Dockerfile` | Linux desktop image for sandboxes / sessions / WSL | ✅ (built in ACR Tasks: `computer:5e7591af9c1a`; not yet started as a sandbox) |
+| `src/computer-server/Dockerfile` | Linux desktop image for sandboxes / sessions / WSL | ✅ (built in ACR Tasks and run as an ACA Sandbox: 20 live checks, `docs/COMPUTER-SERVER.md` section 4.2) |
 | `package.json`, `tsconfig*.json`, `eslint.config.js`, `vitest.config.ts` | Monorepo tooling | ✅ |
 | `src/*`, `tests/*` | Application code and tests (W1–W7) | ✅ |
 | `docs/*.md`, `README.md` | PARITY, ARCHITECTURE, SECURITY, RUNBOOK, ROADMAP, INFRA, COMPUTER-SERVER, BACKENDS-MICROSOFT | ✅ |
@@ -338,10 +338,10 @@ Greenfield — components are planned, not detected.
 > Current: Phase 4 complete; status **Deployed** (`botdesk-dev`). Remaining validation needs a human sign-in or a billable backend run.
 
 1. **Sign in once** at the hub URL (section 11) with a tenant account: that exercises the hub's own Cosmos DB, Key Vault and Blob code paths, the PWA and its manifest (see `docs/INFRA.md` section 12, "Not verified yet").
-2. Ask the user before the next billable step: starting a sandbox (`COMPUTER_BACKEND=aca-sandbox`: identity lifecycle `None`, the Entra-protected port, the per-computer token, suspend and resume, snapshot), the Playwright workspace, and anything with the session pool.
+2. The ACA Sandbox backend was validated live (20 checks, `scripts/live-aca-sandbox.mjs`). Ask the user before the next billable step: the Playwright workspace and anything with the session pool.
 3. Work through `docs/ROADMAP.md` ("Next, in this order") to validate the Azure backends live, then `node scripts/live-e2e.mjs` against the deployed hub (`HUB_URL=...`).
 4. Optional hardening (`docs/INFRA.md` section 11): restrict sign-in to a group, a narrower Key Vault role, a private path to ACR and the Foundry account, controlled egress.
-5. Add the optional telemetry packages to the hub image if Application Insights traces are wanted (the hub logs a warning at start until then).
+5. ~~Add the optional telemetry packages to the hub image~~ Done: the image installs `@azure/monitor-opentelemetry` and `@opentelemetry/api` and starts Node with the Azure Monitor ESM loader. Requests, dependencies and metrics from the deployed hub (role `botdesk-hub`) were verified in Application Insights (`docs/INFRA.md` section 12).
 
 ---
 

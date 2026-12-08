@@ -5,9 +5,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AcaSandboxProvisioner, INGRESS_SCOPE, cachedToken } from './aca-sandbox-provisioner';
 import type { AcaSandboxProvisionerOptions } from './aca-sandbox-provisioner';
 import { createAcaSandboxComputer } from './create-aca-sandbox-computer';
-import { PRIVATE_CIDRS, PRIVATE_HOST_PATTERNS, buildEgressPolicy } from './egress';
+import { MAX_TRANSPORT_RULES, PRIVATE_HOST_PATTERNS, PRIVATE_TRANSPORT_TARGETS, buildEgressPolicy } from './egress';
 import { buildCreateRequest, computerLabels, identitySettingsFor, isIdentityIsolated, labelValue } from './request';
 import type { SandboxRequestSettings } from './request';
+import { explainServiceError } from './sandbox-api';
 import type { AzureCredential, SandboxApi, SandboxExecResult } from './sandbox-api';
 
 const IDENTITY = '/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-sandboxes';
@@ -241,9 +242,11 @@ describe('buildCreateRequest', () => {
 
   it('adds the app token, a snapshot source, a data-disk volume and custom resources when asked', () => {
     expect(buildCreateRequest(settings({ computerToken: 'app-token-123' })).environment).toMatchObject({ COMPUTER_TOKEN: 'app-token-123' });
-    const restored = buildCreateRequest(settings({ snapshotId: 'snap-9' }));
+    const restored = buildCreateRequest(settings({ snapshotId: 'snap-9', computerToken: 'app-token-123' }));
     expect(restored.sourcesRef).toEqual({ snapshot: { id: 'snap-9' } });
+    // Live: the service answers 400 "Environment cannot be specified when creating a sandbox from a snapshot" (resources likewise).
     expect(restored).not.toHaveProperty('resources');
+    expect(restored).not.toHaveProperty('environment');
     const volume = buildCreateRequest(settings({ workspaceVolume: { name: 'ws-user-1', dataDisk: true }, cpu: '4000m', memory: '8192Mi', disk: '20Gi', idleSuspendSeconds: 90 }));
     expect(volume.lifecycle?.autoSuspend).toEqual({ enabled: true, interval: 90, mode: 'Disk' });
     expect(volume.volumes).toEqual([{ volumeName: 'ws-user-1', mountpoint: '/workspace' }]);
@@ -282,9 +285,23 @@ describe('buildEgressPolicy', () => {
     const transport = egress.transportRules;
     expect(transport?.defaultAction).toBe('Allow');
     const destinations = new Set((transport?.rules ?? []).map((rule) => rule.destination));
-    for (const cidr of PRIVATE_CIDRS) expect(destinations.has(cidr), cidr).toBe(true);
-    expect(destinations.has('168.63.129.16/32')).toBe(true);
+    for (const destination of ['169.254.0.0/16', '168.63.129.16/32', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16']) {
+      expect(destinations.has(destination), destination).toBe(true);
+    }
     expect((transport?.rules ?? []).every((rule) => rule.action === 'Deny' && rule.protocol === 'Tcp')).toBe(true);
+  });
+
+  // Learned from the live service: it rejected a policy with 25 transport rules (limit 10) and five host patterns
+  // (`[::1]`, `fe80:*`, `[fe80:*`, `fc*:*`, `fd*:*`) with HTTP 400, so no sandbox could be created at all.
+  it('stays within what the live service accepts: at most 10 transport rules, no bracketed or `prefix:*` host patterns', () => {
+    const rules = buildEgressPolicy(DEFAULT_NETWORK_POLICY).transportRules?.rules ?? [];
+    expect(rules.length).toBeLessThanOrEqual(MAX_TRANSPORT_RULES);
+    expect(rules).toHaveLength(PRIVATE_TRANSPORT_TARGETS.reduce((sum, target) => sum + target.ports.length, 0));
+    for (const pattern of PRIVATE_HOST_PATTERNS) {
+      expect(pattern, pattern).not.toMatch(/[\s/[\]]/);
+      expect(pattern, pattern).not.toMatch(/[^:]:\*$/);
+    }
+    expect(PRIVATE_HOST_PATTERNS).toEqual(expect.arrayContaining(['::1', 'fe80::*', 'fc*::*', 'fd*::*']));
   });
 
   it('allowlist-only denies by default and puts the allow rules after the deny rules', () => {
@@ -314,6 +331,35 @@ describe('buildEgressPolicy', () => {
     expect(open.http?.hostRules).toEqual([]);
     expect(open).not.toHaveProperty('transportRules');
     expect(buildEgressPolicy(policy({ mode: 'allow-except', hosts: ['', '  ', '.'] })).http?.hostRules?.length).toBe(PRIVATE_HOST_PATTERNS.length);
+  });
+});
+
+describe('explainServiceError', () => {
+  it('adds the validation details a RestError message leaves out, once per distinct message', () => {
+    const restError = Object.assign(new Error('The request is invalid or malformed.'), {
+      statusCode: 400,
+      code: 'InvalidRequest',
+      details: {
+        error: {
+          details: [
+            { code: 'InvalidRequest', message: 'Host rule pattern is not a valid hostname pattern.', target: 'EgressPolicy.HostRules' },
+            { code: 'InvalidRequest', message: 'Host rule pattern is not a valid hostname pattern.', target: 'EgressPolicy.HostRules' },
+            { code: 'InvalidRequest', message: 'transportRules must not exceed 10 rules; received 25', target: 'EgressPolicy.TransportRules' },
+          ],
+        },
+      },
+    });
+    const explained = explainServiceError(restError);
+    expect(explained.message).toContain('The request is invalid or malformed.');
+    expect(explained.message).toContain('EgressPolicy.HostRules: Host rule pattern is not a valid hostname pattern. (x2)');
+    expect(explained.message).toContain('EgressPolicy.TransportRules: transportRules must not exceed 10 rules; received 25');
+    expect(explained).toMatchObject({ statusCode: 400, code: 'InvalidRequest' });
+  });
+
+  it('leaves errors without service details as they are', () => {
+    const plain = new Error('boom');
+    expect(explainServiceError(plain)).toBe(plain);
+    expect(explainServiceError('text').message).toBe('text');
   });
 });
 

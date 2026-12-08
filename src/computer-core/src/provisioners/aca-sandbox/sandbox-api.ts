@@ -64,6 +64,32 @@ export interface SdkSandboxApiOptions {
   endpoint?: string;
 }
 
+interface ServiceErrorLike {
+  statusCode?: number;
+  code?: string;
+  message?: string;
+  details?: { error?: { details?: Array<{ code?: string; message?: string; target?: string }> } };
+}
+
+/**
+ * The service's own words. A rejected request arrives as a `RestError` whose `message` is generic ("The request is invalid
+ * or malformed.") while the reasons sit in `details.error.details[]`; without them a bad egress rule surfaces as an opaque
+ * 503. Identical messages are counted once (a policy with five bad patterns reports the same sentence five times).
+ */
+export function explainServiceError(error: unknown): Error {
+  const failure = error as ServiceErrorLike | undefined;
+  const details = failure?.details?.error?.details;
+  if (!failure || !Array.isArray(details) || details.length === 0) return error instanceof Error ? error : new Error(String(error));
+  const counts = new Map<string, number>();
+  for (const detail of details) {
+    const text = `${detail.target ? `${detail.target}: ` : ''}${detail.message ?? detail.code ?? 'invalid'}`;
+    counts.set(text, (counts.get(text) ?? 0) + 1);
+  }
+  const reasons = [...counts].map(([text, count]) => (count > 1 ? `${text} (x${count})` : text)).join('; ');
+  const explained = new Error(`${failure.message ?? 'The sandbox service rejected the request.'} ${reasons}`, { cause: error });
+  return Object.assign(explained, { statusCode: failure.statusCode, code: failure.code });
+}
+
 /** The real API over `SandboxGroupClient`. The SDK is loaded on first use so importing the package stays cheap. */
 export async function createSdkSandboxApi(options: SdkSandboxApiOptions): Promise<SandboxApi> {
   const sdk = await import('@azure/containerapps-sandbox');
@@ -80,7 +106,7 @@ export async function createSdkSandboxApi(options: SdkSandboxApiOptions): Promis
     for await (const item of pages) items.push(item);
     return items;
   };
-  return {
+  const raw: SandboxApi = {
     listSandboxes: (labels) => collect(client.sandboxes.list({ labels })),
     getSandbox: (id) => client.sandboxes.get(id),
     createSandbox: (request) => client.sandboxes.create(request),
@@ -121,4 +147,17 @@ export async function createSdkSandboxApi(options: SdkSandboxApiOptions): Promis
       });
     },
   };
+  // Every call reports the service's own validation messages instead of the generic one.
+  return Object.fromEntries(
+    Object.entries(raw).map(([name, call]) => [
+      name,
+      async (...args: unknown[]): Promise<unknown> => {
+        try {
+          return await (call as (...a: unknown[]) => Promise<unknown>)(...args);
+        } catch (error) {
+          throw explainServiceError(error);
+        }
+      },
+    ]),
+  ) as unknown as SandboxApi;
 }

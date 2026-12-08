@@ -83,6 +83,12 @@ export interface LocalChromiumOptions {
    * headless shell for headless runs and Chromium for headed runs. Full browsers use out-of-process iframes.
    */
   channel?: string;
+  /**
+   * Runs just before the browser process starts, on every start (also after a restart). For per-host preparation the engine
+   * cannot know about, such as trusting a CA the platform installed. A failure here fails the start; implementations that are
+   * only best-effort should catch their own errors.
+   */
+  beforeLaunch?: () => Promise<void>;
 }
 
 interface TabRuntime {
@@ -163,6 +169,7 @@ export class LocalChromiumComputer implements Computer {
   private readonly dialogPolicy: 'accept' | 'dismiss';
   private readonly maxScreens: number;
   private readonly channel: string | undefined;
+  private readonly beforeLaunch: (() => Promise<void>) | undefined;
   private readonly files: WorkspaceFs;
   private readonly guardHooks: NetworkGuardHooks;
 
@@ -197,6 +204,7 @@ export class LocalChromiumComputer implements Computer {
     this.dialogPolicy = options.dialogPolicy ?? 'accept';
     this.maxScreens = options.maxScreens ?? DEFAULT_MAX_SCREENS;
     this.channel = options.channel;
+    this.beforeLaunch = options.beforeLaunch;
     this.networkPolicy = options.networkPolicy ?? DEFAULT_NETWORK_POLICY;
     this.enforcer = new NetworkPolicyEnforcer(this.networkPolicy, { allowPrivateHosts: this.allowPrivateHosts });
     this.guardHooks = {
@@ -226,6 +234,7 @@ export class LocalChromiumComputer implements Computer {
     try {
       await this.files.init();
       await fs.mkdir(this.profileDir, { recursive: true });
+      await this.beforeLaunch?.();
       const { chromium } = await import('playwright');
       const context = await chromium.launchPersistentContext(this.profileDir, {
         headless: this.headless,

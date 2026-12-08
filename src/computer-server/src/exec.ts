@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process';
 import { constants as fsConstants, accessSync, statSync } from 'node:fs';
 import { BotdeskError } from '@botdesk/shared';
 import type { ExecOptions, ExecResult } from '@botdesk/shared';
-import type { WorkspaceFs } from '@botdesk/computer-core';
+import type { WorkspaceFs } from '@botdesk/computer-core/local';
 
 export interface ExecRunnerOptions {
   fs: WorkspaceFs;
@@ -34,6 +34,8 @@ export const DEFAULT_ENV_ALLOW_LIST = [
   'TMPDIR',
   'DISPLAY',
   'PLAYWRIGHT_BROWSERS_PATH',
+  // Node programs (node, npm) ignore the system certificate store; the image points this at it (TLS-intercepting egress proxies).
+  'NODE_EXTRA_CA_CERTS',
   // Windows (tests): without these cmd.exe cannot start programs
   'SystemRoot',
   'ComSpec',
