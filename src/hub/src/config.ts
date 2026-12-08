@@ -78,6 +78,12 @@ const EnvSchema = z.object({
    * user's), so the default is 1 and a second computer is refused. Raise it only after checking that on your tenant.
    */
   W365_GATEWAY_MAX_COMPUTERS: z.coerce.number().int().min(1).max(50).default(1),
+  /**
+   * How the Cloud PC drives Edge on the gateway route (`sessionProperties.browserMode` of `StartSession`). Unset: `chromium`, with
+   * which the Edge tools answered about 30 s after the session started in a live test (without the property their first calls
+   * failed for about three minutes). `legacy` asks for the other mode, `default` sends no property.
+   */
+  W365_BROWSER_MODE: z.enum(['chromium', 'legacy', 'default']).optional(),
   /** `local-linux-desktop` (WSL2): set up the distro on first start (slow), expose VNC/noVNC on loopback, run the browser headless, bridge port. */
   WSL_AUTO_SETUP: z.string().optional(),
   WSL_ENABLE_VNC: z.string().optional(),
@@ -136,6 +142,8 @@ export interface HubConfig {
     agentUser?: string;
     /** Computers the hub runs at once on the gateway route (they share one agent user). */
     gatewayMaxComputers: number;
+    /** How the Cloud PC drives Edge on the gateway route; unset means the computer's default (`chromium`). */
+    browserMode?: 'chromium' | 'legacy' | 'default';
   };
   /** The `local-linux-desktop` backend (a dedicated WSL2 distro). */
   wsl: { autoSetup: boolean; enableVnc: boolean; headlessBrowser: boolean; port?: number };
@@ -248,6 +256,7 @@ export function loadConfig(
       agentIdentityId: e.W365_AGENT_IDENTITY_ID,
       agentUser: e.W365_AGENT_USER,
       gatewayMaxComputers: e.W365_GATEWAY_MAX_COMPUTERS,
+      browserMode: e.W365_BROWSER_MODE,
     },
     wsl: {
       autoSetup: isTrue(e.WSL_AUTO_SETUP),

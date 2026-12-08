@@ -338,13 +338,13 @@ export function registerRemoteBackends(register: Register, deps: BackendDeps = d
 
   register('w365-agents', async ({ hub, userId, computerId }) => {
     const logger: computerCore.BackendLogger = (level, message, meta) => hub.log[level]({ backend: 'w365-agents', ...meta }, message);
-    const { route, poolId, sessionApi, tokenScope } = hub.config.w365;
+    const { route, poolId, sessionApi, tokenScope, browserMode } = hub.config.w365;
     if (route === 'gateway') {
       const [core, setup] = await Promise.all([deps.core(), gatewaySetup(hub, deps)]);
       // The Cloud PC belongs to the agent user, not to the signed-in user: there is no session kind and no screen-share viewer.
       const computer = new core.W365Computer({
         id: computerId,
-        gateway: { url: setup.url, invalidateToken: setup.invalidateToken },
+        gateway: { url: setup.url, invalidateToken: setup.invalidateToken, ...(browserMode ? { browserMode } : {}) },
         getToken: setup.getToken,
         logger,
       });

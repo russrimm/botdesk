@@ -107,6 +107,15 @@ param w365GatewayUrl string = ''
 param w365GatewayMaxComputers int = 1
 
 @allowed([
+  ''
+  'chromium'
+  'legacy'
+  'default'
+])
+@description('How the Cloud PC drives Edge on the gateway route (W365_BROWSER_MODE, the browserMode property of StartSession). Empty means chromium, with which the Edge tools answered about 30 seconds after a live session started (without the property their first calls failed for about three minutes). legacy asks for the other mode; default sends no property. Gateway route only.')
+param w365BrowserMode string = ''
+
+@allowed([
   'local'
   'graph'
 ])
@@ -493,6 +502,7 @@ module hub 'modules/hub-app.bicep' = {
     w365AgentUser: w365AgentUser
     w365GatewayUrl: w365GatewayUrl
     w365GatewayMaxComputers: w365GatewayMaxComputers
+    w365BrowserMode: w365BrowserMode
     mailProvider: mailProvider
     mailDomain: mailDomain
     graphMailbox: graphMailbox

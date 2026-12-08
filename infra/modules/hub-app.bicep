@@ -69,6 +69,13 @@ param w365GatewayUrl string = ''
 @maxValue(50)
 param w365GatewayMaxComputers int = 1
 @allowed([
+  ''
+  'chromium'
+  'legacy'
+  'default'
+])
+param w365BrowserMode string = ''
+@allowed([
   'local'
   'graph'
 ])
@@ -169,6 +176,7 @@ var env = concat(
   empty(w365AgentUser) ? [] : [{ name: 'W365_AGENT_USER', value: w365AgentUser }],
   empty(w365GatewayUrl) ? [] : [{ name: 'W365_GATEWAY_URL', value: w365GatewayUrl }],
   w365GatewayMaxComputers == 1 ? [] : [{ name: 'W365_GATEWAY_MAX_COMPUTERS', value: string(w365GatewayMaxComputers) }],
+  empty(w365BrowserMode) ? [] : [{ name: 'W365_BROWSER_MODE', value: w365BrowserMode }],
   empty(graphMailbox) ? [] : [{ name: 'GRAPH_MAILBOX', value: graphMailbox }],
   hasVapid
     ? [

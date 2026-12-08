@@ -14,11 +14,12 @@
  *  - https://learn.microsoft.com/windows-365/agents/agent-session-lifecycle
  *  - https://learn.microsoft.com/microsoft-agent-365/developer/tooling
  *
- * Validated on 2026-12-06 against a live tenant, up to the session: the handshake (`initialize`, `notifications/initialized`, a `GET`
- * that the gateway answers with 405, `tools/list`), the three session tools and their schemas, and the error text of an unknown
- * session and of a start without a Cloud PC pool. Not validated, because a started session needs a Cloud PC agent pool (which costs
- * money): the StartSession result, the remote tools (names, schemas, `sessionId` parameter, whether they are listed before or after
- * StartSession), and what a lost session looks like once one existed. (docs/BACKENDS-MICROSOFT.md)
+ * Validated on 2026-12-06 and 2026-12-08 against a live tenant and a Cloud PC agent pool of one: the handshake (`initialize`,
+ * `notifications/initialized`, a `GET` that the gateway answers with 405, `tools/list`), the three session tools and their schemas
+ * (the Cloud PC tools are not listed, before or after `StartSession`, yet callable by name with the `sessionId`), the `StartSession`
+ * result, the error texts (unknown session, no pool, no free Cloud PC), the correlation-id part after every successful result, and
+ * the desktop, shell and Edge tools of a started session. Not validated: the managed identity as the blueprint's credential, several
+ * sessions of one agent user, and what a lost session looks like once one existed. (docs/BACKENDS-MICROSOFT.md)
  *
  * The transport is the official MCP SDK over Streamable HTTP (as for the Playwright Workspaces back-end), with the bearer token
  * added to every request so refresh stays in the caller's token provider.
@@ -41,6 +42,25 @@ export const START_SESSION_TOOL = 'mcp_W365ComputerUse_StartSession';
 export const END_SESSION_TOOL = 'mcp_W365ComputerUse_EndSession';
 export const GET_SESSION_DETAILS_TOOL = 'mcp_W365ComputerUse_GetSessionDetails';
 const SESSION_TOOL_PREFIX = 'mcp_W365ComputerUse_';
+
+/** Whether a tool is one of the gateway's own session tools (`StartSession`, `EndSession`, `GetSessionDetails`), not a Cloud PC tool. */
+export function isGatewaySessionTool(name: string): boolean {
+  return name.startsWith(SESSION_TOOL_PREFIX);
+}
+
+/** The text part that the live gateway appends to every tool result: only `CorrelationId: <uuid>` and a time stamp, no content. */
+const CORRELATION_PART = /^\s*CorrelationId:\s*[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:\s*,\s*TimeStamp:\s*\S*)?\s*$/i;
+
+/**
+ * Drops the correlation-id part from a successful result. The Cloud PC tools answer JSON as one text part, and the gateway adds a
+ * second part after it, so the joined text is no longer JSON and every reader that parses it (shell results, the Edge snapshot, the
+ * page state) would see plain text. The session API route has no such part. A failure keeps it: the reason there already carries the id.
+ */
+export function withoutCorrelationPart(result: ToolResult): ToolResult {
+  if (result.isError) return result;
+  const content = result.content.filter((part) => !(part.type === 'text' && typeof part['text'] === 'string' && CORRELATION_PART.test(part['text'])));
+  return content.length === result.content.length ? result : { ...result, content };
+}
 
 /**
  * Token scope of the Windows 365 for Agents MCP server: the `audience` (an application Microsoft owns, the same in every tenant) and
@@ -253,7 +273,7 @@ export class GatewayMcpClient implements McpPostClient {
     const client = await this.ready(name);
     try {
       const result = await client.callTool({ name, arguments: args }, undefined, { timeout: options.timeoutMs ?? this.config.timeoutMs });
-      return toToolResult(result);
+      return withoutCorrelationPart(toToolResult(result));
     } catch (error) {
       throw mapGatewayError(error, 'call', name);
     }
@@ -305,20 +325,27 @@ export function parseSessionId(result: ToolResult): string | undefined {
 }
 
 /**
- * Starts a session on an initialized gateway connection. The call has no idempotency key, so the caller must not repeat it after an
- * ambiguous failure (a timeout may have allocated a Cloud PC).
+ * Starts a session on an initialized gateway connection. `args` are the `StartSession` arguments (`sessionProperties`, for example
+ * `{ browserMode: 'chromium' }`). The call has no idempotency key, so the caller must not repeat it after an ambiguous failure (a
+ * timeout may have allocated a Cloud PC).
  */
-export async function startGatewaySession(mcp: McpPostClient, timeoutMs: number): Promise<{ sessionId: string }> {
-  const result = await mcp.callTool(START_SESSION_TOOL, {}, { timeoutMs });
+export async function startGatewaySession(mcp: McpPostClient, timeoutMs: number, args: Record<string, unknown> = {}): Promise<{ sessionId: string }> {
+  const result = await mcp.callTool(START_SESSION_TOOL, args, { timeoutMs });
   if (result.isError) {
     const text = textOf(result);
     // Observed with no Cloud PC pool for the agent user: the service only says that the start failed and gives a correlation id.
-    const hint = /Failed to start W365 session/i.test(text)
+    const noPool = /Failed to start W365 session/i.test(text);
+    // Observed with a pool of one right after a session: every Cloud PC is in use or being reset (about 20 minutes). Nothing was
+    // allocated, so the short retry of `withRetry` is safe, and the hint is short because the whole message is clipped.
+    const noCapacity = /No free W365 sessions/i.test(text);
+    const hint = noPool
       ? ' Check that the agent user is assigned to a Cloud PC agent pool and that a Copilot Credits spending policy covers it.'
-      : '';
+      : noCapacity
+        ? ' Each Cloud PC is busy or being reset after use; add Cloud PCs to the pool.'
+        : '';
     throw new W365Error(`Windows 365 for Agents could not start a session: ${clip(summarizeToolError(text) || 'no reason given', 240)}${hint}`, {
       tool: START_SESSION_TOOL,
-      kind: 'rejected',
+      kind: noCapacity ? 'unavailable' : 'rejected',
       executed: 'no',
     });
   }
@@ -359,7 +386,7 @@ const SESSION_PARAM = /^session_?id$/i;
 export function bindGatewaySession(mcp: McpPostClient, sessionId: string, tools: readonly McpToolInfo[]): McpPostClient {
   const declared = new Map(tools.map((tool) => [tool.name, tool.properties] as const));
   const bind = (name: string, args: Record<string, unknown>): Record<string, unknown> => {
-    if (name.startsWith(SESSION_TOOL_PREFIX)) return args;
+    if (isGatewaySessionTool(name)) return args;
     const properties = declared.get(name);
     if (!properties) return { ...args, sessionId };
     const param = properties.find((property) => SESSION_PARAM.test(property));

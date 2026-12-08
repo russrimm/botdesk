@@ -39,6 +39,7 @@ export async function createW365Harness(
     retry: { attempts: 3, baseDelayMs: 1, maxDelayMs: 2 },
     settleMs: 0,
     deviceReadyPollMs: 5,
+    edgeWarmupPollMs: 1,
     frames: { defaultFps: 50, maxFps: 50 },
     logger: (level, message, meta) => {
       logs.push({ level, message, ...(meta ? { meta } : {}) });

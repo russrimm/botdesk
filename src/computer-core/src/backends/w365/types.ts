@@ -34,6 +34,12 @@ export interface W365GatewayOptions {
   /** Client-side deadline for `StartSession` (the service may take about 30 s to assign a device). Default 45 s. */
   startTimeoutMs?: number;
   /**
+   * How the Cloud PC drives Edge (`sessionProperties.browserMode` of `StartSession`). Default `chromium`: live (2026-12-08) the Edge
+   * tools answered about 30 s after the session started, while a session started without the property failed its first Edge calls
+   * for about three minutes. `default` sends no property and leaves the choice to the service; `legacy` asks for the other mode.
+   */
+  browserMode?: 'chromium' | 'legacy' | 'default';
+  /**
    * Called with a token the gateway refused (HTTP 401 or 403) before the request is repeated once with a fresh token from `getToken`.
    * Wire it to the token provider's cache (`agentUserTokens(...).invalidate`), so a grant fixed after the token was issued takes
    * effect at once instead of when the token expires.
@@ -104,6 +110,14 @@ export interface W365Options {
   /** After checkout the device may not be ready (HTTP 503): keep retrying this long. Default 30 s. */
   deviceReadyTimeoutMs?: number;
   deviceReadyPollMs?: number;
+  /**
+   * Right after a session starts the Edge tools fail while the browser automation comes up (live: for about three minutes, as "Invalid
+   * JSON response from remote MCP server", an empty answer after 30 s, or a 500): the first Edge call is retried for this long.
+   * Default 4 minutes.
+   */
+  edgeWarmupMs?: number;
+  /** Pause between those retries. Default 3 s. */
+  edgeWarmupPollMs?: number;
   /** Backoff for transient errors. Defaults: 3 attempts, 500 ms base, 5 s cap. */
   retry?: { attempts?: number; baseDelayMs?: number; maxDelayMs?: number };
   /** Live view polling: default 1 fps, capped at 2 fps. */

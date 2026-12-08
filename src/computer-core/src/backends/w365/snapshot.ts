@@ -3,8 +3,8 @@
  *
  * The documented result is JSON: `{snapshotId, nodeCount, nodes[{ref, role, name, value, focused, selected, checked}]}`
  * (a flat list, at most 500 nodes, refs like `e5`, valid only for the three most recent snapshots and until the tab
- * navigates). The Learn page only says "a JSON object containing the accessibility snapshot and ref IDs", so a nested tree
- * (`children`) is accepted as well. (unvalidated: exact layout)
+ * navigates). Validated live through the gateway (2026-12-08): that flat layout, in `chromium` browser mode. The Learn page only says
+ * "a JSON object containing the accessibility snapshot and ref IDs", so a nested tree (`children`) is accepted as well.
  *
  * Values of editable controls are redacted: the service replaces them with length hints when asked (`redactValues`), and
  * without that guarantee every value is replaced here. Names that look sensitive are always redacted.

@@ -44,6 +44,7 @@ describe('configuration', () => {
         W365_AGENT_USER: 'agent-1@contoso.example',
         W365_TOKEN_SCOPE: 'api://agent365/.default',
         W365_GATEWAY_MAX_COMPUTERS: '3',
+        W365_BROWSER_MODE: 'legacy',
       },
       { testMode: true },
     );
@@ -55,9 +56,11 @@ describe('configuration', () => {
       agentUser: 'agent-1@contoso.example',
       tokenScope: 'api://agent365/.default',
       gatewayMaxComputers: 3,
+      browserMode: 'legacy',
     });
     expect(() => loadConfig({ W365_ROUTE: 'portal' }, { testMode: true })).toThrow();
     expect(() => loadConfig({ W365_GATEWAY_MAX_COMPUTERS: '0' }, { testMode: true })).toThrow();
+    expect(() => loadConfig({ W365_BROWSER_MODE: 'firefox' }, { testMode: true })).toThrow();
   });
 });
 

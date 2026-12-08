@@ -395,6 +395,17 @@ describe('the Azure and Windows backends of the computer registry', () => {
       expect(seen.w365).toMatchObject({ gateway: { url } });
     });
 
+    it('passes W365_BROWSER_MODE on, and leaves the computer to its default (chromium) without it', async () => {
+      const set = fakeDeps();
+      register(set.deps);
+      await build('w365-agents', hubWith(gatewayConfig({ browserMode: 'default' })));
+      expect(set.seen.w365).toMatchObject({ gateway: { browserMode: 'default' } });
+      const unset = fakeDeps();
+      register(unset.deps);
+      await build('w365-agents', hubWith(gatewayConfig()));
+      expect(unset.seen.w365?.gateway).not.toHaveProperty('browserMode');
+    });
+
     it('shares one token provider between the hub computers', async () => {
       const { deps, seen } = fakeDeps();
       register(deps);

@@ -42,7 +42,7 @@ One `Computer` interface, six backends. Set `COMPUTER_BACKEND` (or switch in the
 | `aca-sandbox` | An Azure Container Apps Sandbox microVM (suspend and resume, snapshots) | yes | suspendable | in-process fakes only |
 | `aca-session` | An ACA dynamic-session custom container; the hub saves its state to Blob | yes | ephemeral, saved | in-process fakes only |
 | `foundry-browser` | Playwright Workspaces remote MCP (the managed browser behind Foundry browser automation) | no | ephemeral | in-process fakes only |
-| `w365-agents` | Windows 365 for Agents Cloud PC (tenant enablement needed) | yes (Windows) | reset on release | in-process fakes; the gateway route's sign-in and handshake were checked live |
+| `w365-agents` | Windows 365 for Agents Cloud PC (tenant enablement needed) | yes (Windows) | reset on release | in-process fakes; the gateway route was checked live: sign-in, handshake and real Cloud PC sessions |
 
 Setup, environment variables and caveats for each are in [`docs/COMPUTER-SERVER.md`](docs/COMPUTER-SERVER.md) (Linux desktop, sandboxes, sessions) and [`docs/BACKENDS-MICROSOFT.md`](docs/BACKENDS-MICROSOFT.md) (Playwright Workspaces, Windows 365). A backend that is not configured says exactly which settings are missing.
 

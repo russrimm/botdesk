@@ -6,7 +6,8 @@
  *  - https://github.com/microsoft/windows-365-for-agents/blob/main/docs/mcp-tools.md
  * The two sources disagree on some parameter names (`scroll` takes `deltaX`/`deltaY` in one and `scrollX`/`scrollY` in the
  * other; tabs are addressed by `tabIndex` or `tabId`; `browser_query_text` takes `selector` or `query`). So `tools/list` is
- * read at runtime and each call uses the names the live server declares; the Learn names are the fallback.
+ * read at runtime and each call uses the names the live server declares. The gateway route lists none of them, so there the
+ * fallback names matter: validated live, `scroll` takes `scrollX`/`scrollY` and silently ignores `deltaX`/`deltaY`.
  */
 import type { McpToolInfo } from './types';
 

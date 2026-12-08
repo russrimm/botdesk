@@ -1,16 +1,19 @@
 /**
  * Test double: the Computer-Use MCP server of the Agent 365 Tooling Gateway (`mcp_W365ComputerUse`) in front of the fake Cloud PC
  * (`FakeCloudPc`). It is mounted by `FakeW365Service` (`fake.gateway`, `fake.gatewayUrl`). Behavior as observed on the live gateway
- * (2026-12-06):
+ * (2026-12-06 and 2026-12-07):
  *  - Streamable HTTP at `/agents/tenants/{tenantId}/servers/mcp_W365ComputerUse`: POST carries one JSON-RPC message and is answered
  *    with JSON or one server-sent event; `initialize` issues an `Mcp-Session-Id` that later requests must repeat (404 once the
  *    session is unknown or ended, 400 when it is missing); GET answers 405 (no server-initiated stream); DELETE ends the MCP session.
- *  - `tools/list` names only the three session tools until a session exists: `mcp_W365ComputerUse_StartSession` (optional
- *    `sessionKind` and `sessionProperties`, returns `sessionId`), `_EndSession` and `_GetSessionDetails` (take `sessionId`).
- *  - A session the gateway does not know (never started, ended or evicted) is a tool error, "No W365 session found", not an HTTP status.
- * What nobody has seen yet (it needs a Cloud PC pool) is a guess: the shape of the StartSession result, that the remote tools (the
- * desktop and Edge tools of the Cloud PC) are listed once a session exists, and that they take the `sessionId` (the tool descriptions
- * of the gateway say to pass it to every remote tool call). (unvalidated)
+ *  - `tools/list` names only the three session tools, before and after a session starts: `mcp_W365ComputerUse_StartSession`
+ *    (optional `sessionKind` and `sessionProperties`), `_EndSession` and `_GetSessionDetails` (take `sessionId`). The Cloud PC tools
+ *    (the desktop and Edge tools) are not listed but callable by name, and every call needs the `sessionId` that StartSession returned
+ *    (`listRemoteTools` makes the fake list them, with that parameter, for the schema-driven paths of the client).
+ *  - `StartSession` answers a JSON text part (message, sessionId, createdAt, lastUsedAt, environment, screenShareUrl,
+ *    mcpProtocolVersion, instruction) and a correlation id line.
+ *  - Failures are results with `isError` (HTTP 200): an unknown session says "No W365 session found", a call without a session id says
+ *    that the remote tools require one, and a pool without a free Cloud PC says "No free W365 sessions are currently available".
+ * What nobody has seen yet is a guess: the schemas of the Cloud PC tools, and what a session that the gateway evicted answers.
  */
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -21,8 +24,15 @@ import type { FakeSession, RecordedMcp } from './fake-server';
 export interface FakeGatewayOptions {
   /** Tenant id of the server URL. */
   tenantId?: string;
-  /** How `StartSession` reports the id: structured content (default), a JSON text part, plain text, or not at all (`none`). */
-  startSessionFormat?: 'structured' | 'json' | 'text' | 'none';
+  /**
+   * How `StartSession` reports the id: the shape of the live gateway (`live`, default: a JSON text part with the session details,
+   * then a correlation id line), structured content, a JSON text part with only the id, plain text, or not at all (`none`).
+   */
+  startSessionFormat?: 'live' | 'structured' | 'json' | 'text' | 'none';
+  /** `tools/list` also names the Cloud PC tools once a session exists. The live gateway lists only its three session tools. */
+  listRemoteTools?: boolean;
+  /** Successful results end with a part that only carries a correlation id, as on the live gateway (default true). */
+  correlationParts?: boolean;
   /** No `Mcp-Session-Id` is issued. */
   stateless?: boolean;
   /** `sse`: every answer is a single server-sent event. */
@@ -67,6 +77,8 @@ interface HttpRule {
 
 const NO_SESSION_START = 'Error: Error executing tool: Error (-32000): No W365 session found. Call mcp_W365ComputerUse_StartSession first.';
 const NO_SESSION_END = 'Error: Error executing tool: Error (-32000): No W365 session found. It may already be ended or expired.';
+const MISSING_SESSION_ID =
+  "W365 remote tools require a string 'sessionId' argument. Call mcp_W365ComputerUse_StartSession first, then pass its sessionId on every remote W365 tool call.";
 
 const SESSION_TOOLS = [
   {
@@ -116,6 +128,9 @@ export function toMcpResult(output: ToolOutput): { content: Record<string, unkno
 }
 
 const errorResult = (text: string): { content: Record<string, unknown>[]; isError: true } => ({ content: [{ type: 'text', text }], isError: true });
+
+/** Every successful result of the live gateway ends with a text part that only carries the correlation id (and a time stamp). */
+export const CORRELATION_PART = { type: 'text', text: 'CorrelationId: 961745c9-c7ea-4389-a6b0-6666cf7b2ee4, TimeStamp: 2026-12-08_04:12:51' } as const;
 
 export class FakeGateway {
   /** Every MCP session the server issued, in order. */
@@ -309,8 +324,8 @@ export class FakeGateway {
         return this.reply(res, id, { result: {} });
       case 'tools/list': {
         if (state.handshake < 2) return this.reply(res, id, { error: { code: -32002, message: 'The session is not initialized.' } });
-        // Until a session exists only the session tools are listed (live); the remote tools of the Cloud PC follow StartSession.
-        const remote = state.session && !state.session.released ? state.session.pc.list().map(withSessionId) : [];
+        // The live gateway lists only its three session tools, before and after StartSession: the Cloud PC tools are callable by name.
+        const remote = this.options.listRemoteTools && state.session && !state.session.released ? state.session.pc.list().map(withSessionId) : [];
         return this.reply(res, id, { result: { tools: [...SESSION_TOOLS, ...remote] } });
       }
       case 'tools/call': {
@@ -341,7 +356,26 @@ export class FakeGateway {
         state.session = session;
         this.started.push(session);
         message.computerId = session.computerId;
-        switch (this.options.startSessionFormat ?? 'structured') {
+        switch (this.options.startSessionFormat ?? 'live') {
+          case 'live':
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify({
+                    message: 'W365 session started successfully.',
+                    sessionId: session.id,
+                    createdAt: '2026-12-08T04:12:51.2684013Z',
+                    lastUsedAt: '2026-12-08T04:12:51.2684013Z',
+                    environment: 'PROD',
+                    screenShareUrl: `${this.context.origin}/computers/${session.id}/screenshare?api-version=1.0`,
+                    mcpProtocolVersion: '1.0',
+                    instruction: 'Pass this sessionId to every remote W365 computer-use tool call and to EndSession when finished.',
+                  }),
+                },
+                { ...CORRELATION_PART },
+              ],
+            };
           case 'json':
             return { content: [{ type: 'text', text: JSON.stringify({ sessionId: session.id }) }] };
           case 'text':
@@ -359,24 +393,30 @@ export class FakeGateway {
         if (!session || session.released || session.evicted) return errorResult(NO_SESSION_END);
         session.released = true;
         if (state.session === session) state.session = undefined;
-        return { content: [{ type: 'text', text: 'Session ended.' }] };
+        return this.withCorrelation({ content: [{ type: 'text', text: 'Session ended.' }] });
       }
       case 'mcp_W365ComputerUse_GetSessionDetails': {
         const sessionId = typeof args['sessionId'] === 'string' ? args['sessionId'] : '';
         const session = this.started.find((candidate) => candidate.id === sessionId);
         if (!session || session.evicted) return errorResult(NO_SESSION_START);
-        return { content: [{ type: 'text', text: JSON.stringify({ sessionId, status: session.released ? 'Ended' : 'Active' }) }] };
+        return this.withCorrelation({ content: [{ type: 'text', text: JSON.stringify({ sessionId, status: session.released ? 'Ended' : 'Active' }) }] });
       }
       default: {
         // The remote tools take the session id; the connection does not tie them to a session.
         const { sessionId, ...rest } = args;
-        const session = typeof sessionId === 'string' ? this.started.find((candidate) => candidate.id === sessionId) : undefined;
+        if (typeof sessionId !== 'string') return errorResult(MISSING_SESSION_ID);
+        const session = this.started.find((candidate) => candidate.id === sessionId);
         if (!session || session.released || session.evicted) return errorResult(NO_SESSION_START);
         message.computerId = session.computerId;
         const wait = this.delays.get(tool);
         if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
-        return toMcpResult(await session.pc.call(tool, rest));
+        const output = toMcpResult(await session.pc.call(tool, rest));
+        return output.isError ? output : this.withCorrelation(output);
       }
     }
+  }
+
+  private withCorrelation<T extends { content: Record<string, unknown>[] }>(result: T): T {
+    return this.options.correlationParts === false ? result : { ...result, content: [...result.content, { ...CORRELATION_PART }] };
   }
 }

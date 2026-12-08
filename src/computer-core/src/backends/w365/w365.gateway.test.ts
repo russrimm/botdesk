@@ -2,12 +2,13 @@ import { BotdeskError } from '@botdesk/shared';
 import type { ComputerEvent } from '@botdesk/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 import { W365Error } from './errors';
+import type { FakeGatewayOptions } from './fake-gateway';
 import { FakeW365Service } from './fake-server';
-import { GatewayMcpClient, bindGatewaySession, endGatewaySession, gatewayUrlFor, parseSessionId, startGatewaySession } from './gateway';
+import { GatewayMcpClient, bindGatewaySession, endGatewaySession, gatewayUrlFor, parseSessionId, startGatewaySession, withoutCorrelationPart } from './gateway';
 import type { GatewayMcpConfig } from './gateway';
 import { TOKEN, createW365Harness, waitFor } from './harness';
 import type { W365Harness } from './harness';
-import { isNoSession, summarizeToolError, textOf } from './results';
+import { isNoSession, parseShellResult, recordOf, summarizeToolError, textOf } from './results';
 import type { McpPostClient, ToolResult } from './types';
 import { W365Computer } from './w365-computer';
 
@@ -102,8 +103,17 @@ describe('W365Computer on the gateway route: start, tools and stop', () => {
     await computer.act(screen.id, [{ type: 'click', x: 10, y: 10 }]);
     const sessionId = fake.gateway.started[0]?.id;
     expect(sessionId).toBeDefined();
-    expect(fake.calls(START)[0]?.args).toEqual({});
+    expect(fake.calls(START)[0]?.args).toEqual({ sessionProperties: { browserMode: 'chromium' } });
     for (const tool of ['get_screen_size', 'take_screenshot', 'click']) expect(fake.calls(tool)[0]?.args).toMatchObject({ sessionId });
+  });
+
+  it.each([
+    ['legacy', { sessionProperties: { browserMode: 'legacy' } }],
+    ['default', {}],
+  ] as const)('starts the session with browser mode %s when asked to', async (browserMode, expected) => {
+    const { computer, fake } = await setup({ gateway: { browserMode } });
+    await computer.start();
+    expect(fake.calls(START)[0]?.args).toEqual(expected);
   });
 
   it('drives Edge by snapshot and ref', async () => {
@@ -115,10 +125,67 @@ describe('W365Computer on the gateway route: start, tools and stop', () => {
     expect(await computer.semantic(screen.id, { type: 'navigate', url: 'https://acme.test/home' })).toEqual({ ok: true, url: 'https://acme.test/home', title: 'Acme home' });
   });
 
-  it('warns when the catalog lacks the documented desktop tools', async () => {
-    const { computer, logs } = await setup({ fake: { disabledTools: ['take_screenshot'] } });
+  it('runs shell commands and moves files, although the gateway ends every result with a correlation id part', async () => {
+    const { computer } = await setup();
+    expect(await computer.exec('git --version')).toEqual({ stdout: 'git version 2.50.0.windows.1\r\n', stderr: '', exitCode: 0, timedOut: false });
+    await computer.writeFile('notes/a.txt', new TextEncoder().encode('hello'));
+    expect(new TextDecoder().decode(await computer.readFile('notes/a.txt'))).toBe('hello');
+  });
+
+  it('warns when the gateway lists the Cloud PC tools and the documented desktop tools are not among them', async () => {
+    const { computer, logs } = await setup({ fake: { disabledTools: ['take_screenshot'], gateway: { listRemoteTools: true } } });
     await computer.start();
     expect(logs.some((entry) => entry.level === 'warn' && /take_screenshot/.test(entry.message))).toBe(true);
+  });
+
+  it('does not mistake the session tools for the catalog: the gateway lists no Cloud PC tool, yet they all work', async () => {
+    const { computer, fake, logs } = await setup();
+    const screen = await computer.openScreen({ kind: 'desktop' });
+    expect((await computer.screenshot(screen.id)).width).toBe(1280);
+    expect(fake.calls('take_screenshot')).toHaveLength(1);
+    expect(logs.some((entry) => entry.level === 'warn')).toBe(false);
+  });
+
+  it('scrolls with scrollX and scrollY when the gateway lists no schema: the live tool ignores deltaX and deltaY', async () => {
+    const { computer, fake } = await setup();
+    const screen = await computer.openScreen({ kind: 'desktop' });
+    await computer.act(screen.id, [{ type: 'scroll', x: 640, y: 400, scrollX: 100, scrollY: 300 }]);
+    expect(fake.calls('scroll')[0]?.args).toMatchObject({ x: 640, y: 400, scrollX: 1, scrollY: 3 });
+  });
+
+  describe('while the Edge automation starts', () => {
+    it('keeps retrying the first Edge call until the browser answers', async () => {
+      const { computer, fake } = await setup({ fake: { edgeStartupFailures: 4 } });
+      const screen = await computer.openScreen({ url: 'https://acme.test/login' });
+      expect(fake.calls('browser_navigate')).toHaveLength(5);
+      expect((await computer.snapshot(screen.id)).url).toBe('https://acme.test/login');
+    });
+
+    it('gives up after the warm-up time, and says that Edge did not start', async () => {
+      const { computer, fake } = await setup({ fake: { edgeStartupFailures: 1_000_000 }, computer: { edgeWarmupMs: 200 } });
+      const screen = await computer.openScreen({ kind: 'browser' });
+      const result = await computer.semantic(screen.id, { type: 'navigate', url: 'https://acme.test/login' });
+      expect(result).toMatchObject({ ok: false, error: expect.stringMatching(/Edge on the Cloud PC did not start in time: .*Invalid JSON response from remote MCP server/) });
+      expect(fake.calls('browser_navigate').length).toBeGreaterThanOrEqual(2);
+    });
+
+    it('also retries the detached-frame error that the first navigation of a chromium session gives', async () => {
+      const { computer, fake } = await setup();
+      await computer.start();
+      fake.pc.failEdge(1, "Error: Error executing tool: An error occurred invoking 'browser_navigate': Navigate: Navigating frame was detached: Target.detachedFromTarget");
+      const screen = await computer.openScreen({ url: 'https://acme.test/login' });
+      expect(fake.calls('browser_navigate')).toHaveLength(2);
+      expect((await computer.snapshot(screen.id)).url).toBe('https://acme.test/login');
+    });
+
+    it('does not repeat such an error once an Edge tool has answered', async () => {
+      const { computer, fake } = await setup();
+      const screen = await computer.openScreen({ url: 'https://acme.test/login' });
+      await computer.snapshot(screen.id);
+      fake.pc.failEdge(1);
+      await expect(computer.snapshot(screen.id)).rejects.toMatchObject({ message: expect.stringMatching(/Invalid JSON response/) });
+      expect(fake.calls('browser_snapshot')).toHaveLength(2);
+    });
   });
 
   it('sends a get_screen_size heartbeat while idle and stops after stop()', async () => {
@@ -175,7 +242,7 @@ describe('W365Computer on the gateway route: start, tools and stop', () => {
     expect((await computer.status()).state).toBe('running');
   });
 
-  it.each(['structured', 'json', 'text'] as const)('finds the session id when StartSession reports it as %s', async (startSessionFormat) => {
+  it.each(['live', 'structured', 'json', 'text'] as const)('finds the session id when StartSession reports it as %s', async (startSessionFormat) => {
     const { computer, fake } = await setup({ fake: { gateway: { startSessionFormat } } });
     await computer.start();
     expect(computer.getSessionInfo()?.sessionId).toBe(fake.gateway.started[0]?.id);
@@ -211,6 +278,23 @@ describe('W365Computer on the gateway route: failures while starting', () => {
     expect(fake.gateway.endCalls).toEqual([]);
     expect(fake.gateway.deletes).toEqual([fake.gateway.latest().id]);
     expect((await computer.status()).state).toBe('error');
+  });
+
+  it('repeats StartSession while the pool has no free Cloud PC, then gives up with a hint to add Cloud PCs', async () => {
+    const { computer, fake } = await setup();
+    fake.gateway.failStart('No free W365 sessions are currently available. Contact your IT administrator to increase session capacity.', 3);
+    await expect(computer.start()).rejects.toMatchObject({ code: 'computer_unavailable', message: expect.stringMatching(/add Cloud PCs to the pool\.$/) });
+    expect(fake.calls(START)).toHaveLength(3);
+    expect(fake.gateway.started).toHaveLength(0);
+    expect(fake.gateway.deletes).toEqual([fake.gateway.latest().id]);
+  });
+
+  it('starts once a Cloud PC of the pool is free again', async () => {
+    const { computer, fake } = await setup();
+    fake.gateway.failStart('No free W365 sessions are currently available. Contact your IT administrator to increase session capacity.', 1);
+    await computer.start();
+    expect(fake.calls(START)).toHaveLength(2);
+    expect(fake.gateway.started).toHaveLength(1);
   });
 
   it.each([429, 503])('repeats StartSession after an HTTP %i, because the call did not run', async (status) => {
@@ -452,13 +536,13 @@ describe('GatewayMcpClient', () => {
     service = undefined;
   });
 
-  async function connect(options: Partial<GatewayMcpConfig> = {}): Promise<{ client: GatewayMcpClient; fake: FakeW365Service }> {
-    service = await FakeW365Service.start({ token: TOKEN });
+  async function connect(options: Partial<GatewayMcpConfig> = {}, gateway: FakeGatewayOptions = {}): Promise<{ client: GatewayMcpClient; fake: FakeW365Service }> {
+    service = await FakeW365Service.start({ token: TOKEN, gateway });
     const client = new GatewayMcpClient({ url: service.gatewayUrl, getToken: async () => TOKEN, timeoutMs: 5000, logger: quiet, ...options });
     return { client, fake: service };
   }
 
-  it('lists only the session tools until a session exists, then the Cloud PC tools with the session id they need', async () => {
+  it('lists only the three session tools, before and after StartSession, like the live gateway', async () => {
     const { client } = await connect();
     await client.initialize();
     const before = await client.listTools();
@@ -466,19 +550,43 @@ describe('GatewayMcpClient', () => {
     expect(before.find((tool) => tool.name === END)).toEqual({ name: END, properties: ['sessionId'], required: ['sessionId'] });
     expect(before.find((tool) => tool.name === START)).toEqual({ name: START, properties: ['sessionKind', 'sessionProperties'], required: [] });
     await client.callTool(START, {});
+    expect((await client.listTools()).map((tool) => tool.name).sort()).toEqual(before.map((tool) => tool.name).sort());
+    await client.close();
+  });
+
+  it('lists the Cloud PC tools with the session id they need when the gateway lists them', async () => {
+    const { client } = await connect({}, { listRemoteTools: true });
+    await client.initialize();
+    expect((await client.listTools()).map((tool) => tool.name)).not.toContain('click');
+    await client.callTool(START, {});
     const after = await client.listTools();
     expect(after.map((tool) => tool.name)).toEqual(expect.arrayContaining(['mcp_W365ComputerUse_GetSessionDetails', 'take_screenshot', 'click']));
     expect(after.find((tool) => tool.name === 'click')?.properties).toEqual(expect.arrayContaining(['sessionId', 'x', 'y']));
     await client.close();
   });
 
-  it('answers a remote tool call without a known session id with the tool error the live gateway gives', async () => {
+  it('hands out the result of a Cloud PC tool without the correlation id part that the gateway appends', async () => {
+    const { client } = await connect();
+    await client.initialize();
+    const sessionId = parseSessionId(await client.callTool(START, {}));
+    expect(sessionId).toBeDefined();
+    const size = await client.callTool('get_screen_size', { sessionId });
+    expect(size.content).toHaveLength(1);
+    expect(JSON.parse(textOf(size))).toMatchObject({ width: 1280 });
+    await client.close();
+  });
+
+  it('answers a Cloud PC tool call without a session id, or with an unknown one, with the tool errors the live gateway gives', async () => {
     const { client } = await connect();
     await client.initialize();
     await client.callTool(START, {});
-    const result = await client.callTool('take_screenshot', {});
-    expect(result.isError).toBe(true);
-    expect(isNoSession(JSON.stringify(result.content))).toBe(true);
+    const missing = await client.callTool('take_screenshot', {});
+    expect(missing.isError).toBe(true);
+    expect(JSON.stringify(missing.content)).toMatch(/require a string 'sessionId'/);
+    expect(isNoSession(JSON.stringify(missing.content))).toBe(false);
+    const unknown = await client.callTool('take_screenshot', { sessionId: 'no-such-session' });
+    expect(unknown.isError).toBe(true);
+    expect(isNoSession(JSON.stringify(unknown.content))).toBe(true);
     await client.close();
   });
 
@@ -589,6 +697,33 @@ describe('gateway helpers', () => {
     });
   });
 
+  describe('withoutCorrelationPart', () => {
+    const id = '961745c9-c7ea-4389-a6b0-6666cf7b2ee4';
+    const part = { text: `CorrelationId: ${id}, TimeStamp: 2026-12-08_04:12:51` };
+
+    it('drops the id-only part that follows a JSON result, so the result parses again', () => {
+      const raw = result([{ text: '{"stdout":"hi\\r\\n","stderr":"","exitCode":0,"success":true}' }, part]);
+      expect(recordOf(raw)).toBeUndefined();
+      const cleaned = withoutCorrelationPart(raw);
+      expect(cleaned.content).toHaveLength(1);
+      expect(parseShellResult(cleaned)).toMatchObject({ stdout: 'hi\r\n', exitCode: 0, success: true });
+    });
+
+    it('also drops the part without a time stamp, and keeps image parts', () => {
+      const raw = result([{ text: `CorrelationId: ${id}` }, { type: 'image', data: 'AAAA', mimeType: 'image/png' }]);
+      expect(withoutCorrelationPart(raw).content).toEqual([{ type: 'image', data: 'AAAA', mimeType: 'image/png' }]);
+    });
+
+    it('leaves failures, text that only mentions a correlation id, and results without the part alone', () => {
+      const failure = result([{ text: `Error: Error executing tool: Error (-32000): No W365 session found.\r\nCorrelationId: ${id}, TimeStamp: x` }, part], { isError: true });
+      expect(withoutCorrelationPart(failure)).toBe(failure);
+      const prose = result([{ text: `The request failed. CorrelationId: ${id}` }]);
+      expect(withoutCorrelationPart(prose)).toBe(prose);
+      const plain = result([{ text: 'ok' }]);
+      expect(withoutCorrelationPart(plain)).toBe(plain);
+    });
+  });
+
   describe('gateway tool errors', () => {
     const live = (reason: string): ToolResult =>
       result(
@@ -618,6 +753,15 @@ describe('gateway helpers', () => {
       expect((failure as W365Error).message).toMatch(/could not start a session: Failed to start W365 session\..*\(correlation ID 173590b2-380b-47a9-8d3b-9852f36802cc\)/);
       expect((failure as W365Error).message).toMatch(/assigned to a Cloud PC agent pool.*spending policy/);
       expect((failure as W365Error).message).not.toMatch(/Error executing tool/);
+    });
+
+    it('explains a StartSession that found no free Cloud PC, and lets the caller repeat it', async () => {
+      const reason = 'No free W365 sessions are currently available. Contact your IT administrator to increase session capacity.';
+      const failure = await startGatewaySession(client(live(reason)), 1000).catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(W365Error);
+      expect((failure as W365Error).kind).toBe('unavailable');
+      expect((failure as W365Error).detail.executed).toBe('no');
+      expect((failure as W365Error).message).toMatch(/No free W365 sessions are currently available\..*\(correlation ID 173590b2-380b-47a9-8d3b-9852f36802cc\) Each Cloud PC is busy or being reset after use; add Cloud PCs to the pool\.$/);
     });
 
     it('treats EndSession of a session the gateway does not know as done', async () => {

@@ -36,6 +36,10 @@ export interface FakeW365Options {
   shellRefusal?: 'error' | 'result';
   /** Run the Hub's Python file scripts with a real interpreter instead of the in-memory interpretation. */
   python?: FakePythonOptions;
+  /** The first Edge tool calls of each Cloud PC fail as on the live gateway while the browser automation starts (default 0). */
+  edgeStartupFailures?: number;
+  /** `execute_python_code` answers like the live Windows 11 image without Python (default false). */
+  pythonMissing?: boolean;
   maxSnapshotNodes?: number;
   /** `sse`: every MCP answer is a single server-sent event. */
   mcpFormat?: 'json' | 'sse';
@@ -344,6 +348,8 @@ export class FakeW365Service {
       shellRefusal: this.options.shellRefusal ?? 'error',
       python: this.options.python,
       disabledTools: new Set(this.options.disabledTools ?? []),
+      edgeStartupFailures: this.options.edgeStartupFailures ?? 0,
+      pythonMissing: this.options.pythonMissing ?? false,
     });
   }
 

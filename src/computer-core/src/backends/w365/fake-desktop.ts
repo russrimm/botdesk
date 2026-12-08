@@ -51,6 +51,10 @@ export interface CloudPcOptions {
   shellRefusal: 'error' | 'result';
   python: FakePythonOptions | undefined;
   disabledTools: ReadonlySet<string>;
+  /** The first Edge tool calls of this Cloud PC fail like the live gateway's do while the browser automation starts. */
+  edgeStartupFailures: number;
+  /** `execute_python_code` answers like the live Windows 11 image without Python. */
+  pythonMissing: boolean;
 }
 
 export class UnknownToolError extends Error {}
@@ -124,11 +128,14 @@ export class FakeCloudPc {
   private snapshotCounter = 0;
   private tabCounter = 0;
   private readonly snapshots: { id: string; page: FakePage }[] = [];
+  private edgeStartupFailures: number;
+  private edgeStartupText: string | undefined;
 
   constructor(
     readonly id: string,
     private readonly options: CloudPcOptions,
   ) {
+    this.edgeStartupFailures = options.edgeStartupFailures;
     this.register();
   }
 
@@ -148,6 +155,12 @@ export class FakeCloudPc {
 
   get edgeRunning(): boolean {
     return this.tabs.length > 0;
+  }
+
+  /** The next `times` Edge tool calls fail as the live gateway's do while the browser automation starts (`text`: another wording). */
+  failEdge(times: number, text?: string): void {
+    this.edgeStartupFailures = times;
+    this.edgeStartupText = text;
   }
 
   /** A text file stored on the fake Cloud PC. */
@@ -181,6 +194,14 @@ export class FakeCloudPc {
   async call(name: string, args: Record<string, unknown>): Promise<ToolOutput> {
     const spec = this.registry.get(name);
     if (!spec || this.options.disabledTools.has(name)) throw new UnknownToolError(name);
+    // The live gateway: until the browser automation is up, the Edge tools answer that the remote MCP server returned no valid JSON.
+    if (name.startsWith('browser_') && this.edgeStartupFailures > 0) {
+      this.edgeStartupFailures -= 1;
+      return error(
+        this.edgeStartupText ??
+          `Error: Error executing tool: Error calling remote tool '${name}': Invalid JSON response from remote MCP server: The input does not contain any JSON tokens. Expected the input to start with a valid JSON token, when isFinalBlock is true. Path: $ | LineNumber: 0 | BytePositionInLine: 0.`,
+      );
+    }
     try {
       return await spec.run(args);
     } catch (thrown) {
@@ -288,10 +309,10 @@ export class FakeCloudPc {
   // shell and python
   // -------------------------------------------------------------------------------------------------------------
 
-  private refuse(message: string): ToolOutput {
-    return this.options.shellRefusal === 'error'
-      ? error(`Command blocked: ${message}`)
-      : { json: { success: false, exitCode: -1, stdout: '', stderr: `Command blocked: ${message}`, timedOut: false } };
+  /** `verbatim`: the live service's own wording (observed 2026-12-08), which has no "Command blocked:" prefix. */
+  private refuse(message: string, verbatim = false): ToolOutput {
+    const text = verbatim ? message : `Command blocked: ${message}`;
+    return this.options.shellRefusal === 'error' ? error(text) : { json: { success: false, exitCode: -1, stdout: '', stderr: text, timedOut: false } };
   }
 
   /** The documented sandbox: an allow list plus blocked patterns (metacharacters, %VAR%, eval flags, path-prefixed executables). */
@@ -301,12 +322,12 @@ export class FakeCloudPc {
     const timeout = num(args, 'timeoutMs') ?? 30_000;
     if (timeout > 30_000) return error('timeoutMs exceeds the 30 second limit.');
     if (/[|;&<>]/.test(command)) return this.refuse('shell metacharacters (| ; & < >) are not allowed.');
-    if (/%[^%\s]+%/.test(command)) return this.refuse('environment variable expansion is not allowed.');
+    if (/%[^%\s]+%/.test(command)) return this.refuse('Dangerous pattern: Windows %VARIABLE% expansion is not allowed.', true);
     if (/^\s*(python|node)\s+(-c|-e)\b/i.test(command)) return this.refuse('interpreter eval flags are blocked.');
     const [head = '', ...rest] = command.trim().split(/\s+/);
     if (/[\\/]/.test(head)) return this.refuse('path-prefixed executables are not allowed.');
     const name = head.toLowerCase();
-    if (!SHELL_ALLOW.has(name)) return this.refuse(`"${head}" is not in the command allow-list.`);
+    if (!SHELL_ALLOW.has(name)) return this.refuse(`Command '${head}' is not in the whitelist.`, true);
     const ok = (stdout: string): ToolOutput => ({ json: { success: true, exitCode: 0, stdout, stderr: '', timedOut: false, resourceLimitsApplied: false } });
     switch (name) {
       case 'git':
@@ -329,6 +350,9 @@ export class FakeCloudPc {
 
   private async python(args: Record<string, unknown>): Promise<ToolOutput> {
     const code = str(args, 'code') ?? '';
+    if (this.options.pythonMissing) {
+      return { json: { success: false, exitCode: -1, stdout: '', stderr: 'Python is not installed or could not be found on this system.', timedOut: false, resourceLimitsApplied: false } };
+    }
     if (code.length > CODE_LIMIT) return error('The code is longer than 262,144 characters.');
     const result = this.options.python ? await this.runRealPython(code, this.options.python) : this.interpretFileScript(code);
     if (result.stdout.length > STDOUT_LIMIT) result.stdout = result.stdout.slice(0, STDOUT_LIMIT);

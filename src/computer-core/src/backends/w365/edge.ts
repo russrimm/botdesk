@@ -12,7 +12,7 @@ import { ActionRejected, W365Error } from './errors';
 import { WRITE_CHUNK_BYTES, assertFilePath, parseWriteChunk, writeChunkScript } from './files';
 import { desktopKeys } from './input';
 import { linksExpression, textPresentExpression } from './page-scripts';
-import { assertNoScriptError, jsonOf, parseShellResult, parseTabs, recordOf, textOf } from './results';
+import { assertNoScriptError, jsonOf, parseTabs, pythonOutput, recordOf, textOf } from './results';
 import type { DesktopTab } from './results';
 import { clampSnapshot, parseSnapshot, renderSnapshot } from './snapshot';
 import type { ToolCatalog } from './tool-catalog';
@@ -208,8 +208,8 @@ async function uploadFiles(ctx: EdgeContext, action: Extract<SemanticAction, { t
     const path = assertFilePath(`${folder}/${name}`);
     let resolved = path;
     for (let offset = 0; offset < data.byteLength; offset += WRITE_CHUNK_BYTES) {
-      const shell = parseShellResult(await ctx.call('execute_python_code', { code: writeChunkScript(path, data.subarray(offset, offset + WRITE_CHUNK_BYTES), offset === 0) }));
-      resolved = parseWriteChunk(path, shell.stdout);
+      const code = writeChunkScript(path, data.subarray(offset, offset + WRITE_CHUNK_BYTES), offset === 0);
+      resolved = parseWriteChunk(path, pythonOutput('execute_python_code', await ctx.call('execute_python_code', { code })));
     }
     written.push(resolved);
   }

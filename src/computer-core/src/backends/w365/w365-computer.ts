@@ -14,8 +14,9 @@
  *    `StartSession`, `stop()` = `EndSession` + close. It has no screen-share URL, so `capabilities.takeover` is `none`.
  *    See `gateway.ts`.
  *
- * Everything that talks to the service goes through `W365SessionApi` and `McpPostClient`. Nothing here has been exercised
- * against the live service: the documented APIs are implemented and tested against an in-process fake. (unvalidated)
+ * Everything that talks to the service goes through `W365SessionApi` and `McpPostClient`. The gateway route has been exercised
+ * against the live service (desktop, shell and Edge tools; see `gateway.ts`); the session API route has not: it is implemented
+ * from the documented APIs and tested against an in-process fake. (unvalidated)
  */
 import { randomUUID } from 'node:crypto';
 import { BotdeskError, DEFAULT_SCREEN_SIZE, newId } from '@botdesk/shared';
@@ -66,14 +67,14 @@ import {
 } from './files';
 import { fillSecretIntoPage, pressEnter } from './fill-secret';
 import { FrameFeed } from './frame-feed';
-import { GatewayMcpClient, assertGatewayUrl, bindGatewaySession, endGatewaySession, startGatewaySession } from './gateway';
+import { GatewayMcpClient, assertGatewayUrl, bindGatewaySession, endGatewaySession, isGatewaySessionTool, startGatewaySession } from './gateway';
 import { MAX_NOTCHES_PER_CALL, desktopKeys, notchSteps, pixelsToNotches } from './input';
 import { HttpMcpPostClient } from './mcp-post';
-import { imageOf, parseScreenSize, parseShellResult, toolFailure } from './results';
+import { imageOf, isEdgeStarting, parseScreenSize, parseShellResult, pythonOutput, toolFailure } from './results';
 import { HttpSessionApi } from './session-api';
 import { ToolCatalog } from './tool-catalog';
 import type { EdgeContext } from './edge';
-import type { BackendLogger, McpPostClient, McpToolInfo, ToolResult, W365Options, W365SessionApi } from './types';
+import type { BackendLogger, McpPostClient, McpToolInfo, ToolResult, W365GatewayOptions, W365Options, W365SessionApi } from './types';
 import { backoffMs, clamp, imageSize, sleep } from './util';
 
 const HUMAN_CONTROL_ERROR = 'screen_controlled_by_human';
@@ -125,10 +126,18 @@ interface GatewayRoute {
   kind: 'gateway';
   url: string;
   startTimeoutMs: number;
+  /** `StartSession` arguments: `{}` unless a browser mode is asked for. */
+  startArgs: Record<string, unknown>;
   invalidateToken: ((rejected: string) => void) | undefined;
 }
 
 type Route = SessionApiRoute | GatewayRoute;
+
+/** The `StartSession` arguments for a browser mode: `chromium` unless told otherwise, nothing for `default`. */
+function startArguments(browserMode: W365GatewayOptions['browserMode']): Record<string, unknown> {
+  const mode = browserMode ?? 'chromium';
+  return mode === 'default' ? {} : { sessionProperties: { browserMode: mode } };
+}
 
 function mapDesktopButton(button: MouseButton | undefined): 'Left' | 'Right' | 'Middle' | 'Backward' | 'Forward' {
   switch (button) {
@@ -178,6 +187,11 @@ export class W365Computer implements Computer {
   private lastActivityAt = 0;
   /** Edge is launched by the first browser tool call; address reads must not launch it. */
   private edgeStarted = false;
+  /** An Edge tool has answered in this session. Until one does, the start-up errors of the Edge automation are retried. */
+  private edgeReady = false;
+  private edgeFirstCallAt: number | undefined;
+  private readonly edgeWarmupMs: number;
+  private readonly edgeWarmupPollMs: number;
   private screenCounter = 0;
   private queue: Promise<void> = Promise.resolve();
   private pending = 0;
@@ -211,6 +225,8 @@ export class W365Computer implements Computer {
     this.maxFileBytes = options.maxFileBytes ?? 2 * 1024 * 1024;
     this.maxScreens = options.maxScreens ?? DEFAULT_MAX_SCREENS;
     this.maxReacquires = options.maxReacquires ?? 2;
+    this.edgeWarmupMs = Math.max(0, options.edgeWarmupMs ?? 240_000);
+    this.edgeWarmupPollMs = Math.max(0, options.edgeWarmupPollMs ?? 3000);
     this.retry = {
       attempts: Math.max(1, options.retry?.attempts ?? 3),
       baseDelayMs: options.retry?.baseDelayMs ?? 500,
@@ -226,6 +242,7 @@ export class W365Computer implements Computer {
         kind: 'gateway',
         url: assertGatewayUrl(options.gateway.url),
         startTimeoutMs: options.gateway.startTimeoutMs ?? 45_000,
+        startArgs: startArguments(options.gateway.browserMode),
         invalidateToken: options.gateway.invalidateToken,
       };
     } else {
@@ -378,8 +395,10 @@ export class W365Computer implements Computer {
           this.log('debug', 'The lost session could not be ended; it is evicted when idle', { reason: error instanceof W365Error ? error.kind : 'unknown' }),
         );
       }
-      sessionId = (await this.withRetry('start session', () => startGatewaySession(mcp, route.startTimeoutMs), false)).sessionId;
-      tools = await mcp.listTools().catch(() => []);
+      sessionId = (await this.withRetry('start session', () => startGatewaySession(mcp, route.startTimeoutMs, route.startArgs), false)).sessionId;
+      // The live gateway lists only its own session tools, and the Cloud PC tools are callable by name without being listed: a list
+      // with no Cloud PC tool in it says nothing about them, so the documented tool names are assumed.
+      tools = (await mcp.listTools().catch(() => [])).filter((tool) => !isGatewaySessionTool(tool.name));
       catalog = new ToolCatalog(tools);
       if (catalog.known && !catalog.has('take_screenshot')) {
         this.log('warn', 'The Computer-Use MCP server does not list take_screenshot; its tool names may differ from the documentation');
@@ -469,7 +488,7 @@ export class W365Computer implements Computer {
     const mcp = this.mcp;
     this.session = undefined;
     this.mcp = undefined;
-    this.edgeStarted = false;
+    this.resetEdge();
     if (session) await this.release(session.sessionId, mcp);
     this.startedAt = undefined;
     if (this.state !== 'stopped') this.setState('stopped');
@@ -578,7 +597,7 @@ export class W365Computer implements Computer {
       }
       // stop() ran meanwhile and has already released the new session.
       if (this.stopping) throw new W365Error('The Cloud PC was stopped.', { kind: 'session_lost', executed: 'no' });
-      this.edgeStarted = false;
+      this.resetEdge();
       for (const screen of this.screens.values()) {
         screen.snapshotId = undefined;
         screen.lastNavigated = undefined;
@@ -627,6 +646,8 @@ export class W365Computer implements Computer {
       throw new W365Error(`The Cloud PC does not offer the ${tool} tool.`, { kind: 'rejected', tool, executed: 'no' });
     }
     const idempotent = options.idempotent === true;
+    const browser = tool.startsWith('browser_');
+    if (browser) this.edgeFirstCallAt ??= Date.now();
     for (let attempt = 0; ; attempt++) {
       const mcp = this.requireMcp(tool);
       try {
@@ -634,6 +655,7 @@ export class W365Computer implements Computer {
         if (result.isError) throw toolFailure(tool, result);
         this.lastActivityAt = Date.now();
         this.reacquireStreak = 0;
+        if (browser) this.edgeReady = true;
         return result;
       } catch (thrown) {
         const error = thrown instanceof W365Error ? thrown : new W365Error('The call failed unexpectedly.', { kind: 'unavailable', tool, executed: 'maybe' });
@@ -643,6 +665,15 @@ export class W365Computer implements Computer {
           if (idempotent) continue;
           throw new W365Error(RESET_MESSAGE, { kind: 'session_reset', tool, executed: 'maybe' });
         }
+        // Before any Edge tool has answered there is no page and no ref to damage, so even a navigation is safe to repeat.
+        if (browser && !this.edgeReady && isEdgeStarting(error.message)) {
+          if (Date.now() - (this.edgeFirstCallAt ?? Date.now()) >= this.edgeWarmupMs) {
+            throw new W365Error(`Edge on the Cloud PC did not start in time: ${error.message}`, error.detail);
+          }
+          this.log('debug', 'The Edge automation is still starting; retrying', { tool });
+          await sleep(this.edgeWarmupPollMs);
+          continue;
+        }
         if (attempt < this.retry.attempts - 1 && isRetryable(error, idempotent)) {
           this.log('debug', 'Retrying a transient failure', { tool, kind: error.kind, attempt: attempt + 1 });
           await sleep(backoffMs(attempt, this.retry.baseDelayMs, this.retry.maxDelayMs));
@@ -651,6 +682,13 @@ export class W365Computer implements Computer {
         throw error;
       }
     }
+  }
+
+  /** A new or replaced session starts with a browser that has not been used. */
+  private resetEdge(): void {
+    this.edgeStarted = false;
+    this.edgeReady = false;
+    this.edgeFirstCallAt = undefined;
   }
 
   private edgeContext(screen: ScreenRuntime): EdgeContext {
@@ -895,8 +933,10 @@ export class W365Computer implements Computer {
         if (!Number.isFinite(action.scrollX) || !Number.isFinite(action.scrollY)) throw new ActionRejected('Scroll distances must be finite numbers.');
         const horizontal = notchSteps(pixelsToNotches(action.scrollX, this.pixelsPerNotch));
         const vertical = notchSteps(pixelsToNotches(action.scrollY, this.pixelsPerNotch));
-        const xParam = this.catalog.param('scroll', ['deltaX', 'scrollX']);
-        const yParam = this.catalog.param('scroll', ['deltaY', 'scrollY']);
+        // The gateway lists no schemas, so a listed name is only used when there is one. Live (2026-12-08): `scroll` takes `scrollX` and
+        // `scrollY` in notches; `deltaX` and `deltaY` are ignored without an error ("Scrolled (0,0)"), so they are the second choice.
+        const xParam = this.catalog.param('scroll', ['scrollX', 'deltaX']);
+        const yParam = this.catalog.param('scroll', ['scrollY', 'deltaY']);
         for (let i = 0; i < Math.max(horizontal.length, vertical.length); i++) {
           const args: Record<string, unknown> = { x, y };
           const dx = horizontal[i];
@@ -1023,14 +1063,14 @@ export class W365Computer implements Computer {
     }
     const shell = parseShellResult(result);
     // A refused command comes back as a JSON result ("check success and exitCode"), not as an MCP error.
-    if (!shell.success && /allow[- ]?list|blocked (pattern|command)|command (is )?(not allowed|blocked)|not permitted/i.test(`${shell.stderr}\n${shell.stdout}`)) {
+    if (!shell.success && /allow[- ]?list|white[- ]?list|dangerous pattern|blocked (pattern|command)|command (is )?(not allowed|blocked)|not permitted/i.test(`${shell.stderr}\n${shell.stdout}`)) {
       throw new BotdeskError('policy_denied', `The Cloud PC refused the command: ${(shell.stderr || shell.stdout).trim().slice(0, 200)}`, 403);
     }
     return { stdout: shell.stdout, stderr: shell.stderr, exitCode: shell.exitCode, timedOut: shell.timedOut };
   }
 
   private async python(code: string): Promise<string> {
-    return parseShellResult(await this.callTool('execute_python_code', { code })).stdout;
+    return pythonOutput('execute_python_code', await this.callTool('execute_python_code', { code }));
   }
 
   async readFile(path: string): Promise<Uint8Array> {

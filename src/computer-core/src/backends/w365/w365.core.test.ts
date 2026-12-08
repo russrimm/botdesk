@@ -392,9 +392,9 @@ describe('W365Computer: reliability of calls', () => {
     const { computer, fake } = await setup({ fake: { toolsListFails: true, mcpFormat: 'sse', style: 'github' } });
     const screen = await computer.openScreen({ kind: 'desktop' });
     expect((await computer.screenshot(screen.id)).mime).toBe('image/png');
-    // Unknown schema: the Learn spelling is used.
+    // Unknown schema: the spelling that the live gateway honors (it ignores deltaX and deltaY).
     await computer.act(screen.id, [{ type: 'scroll', x: 640, y: 400, scrollX: 0, scrollY: 300 }]);
-    expect(fake.calls('scroll')[0]?.args).toEqual({ x: 640, y: 400, deltaY: 3 });
+    expect(fake.calls('scroll')[0]?.args).toEqual({ x: 640, y: 400, scrollY: 3 });
   });
 });
 

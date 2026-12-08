@@ -208,6 +208,14 @@ describe('files: read, write and list through Python on the Cloud PC', () => {
     const { computer } = await setup({ fake: { disabledTools: ['execute_python_code'] } });
     await expect(computer.readFile('a.txt')).rejects.toMatchObject({ code: 'computer_unavailable', message: expect.stringMatching(/execute_python_code/) });
   });
+
+  it('says that Python is not installed when the image has none, for reads, writes and listings', async () => {
+    const { computer } = await setup({ fake: { pythonMissing: true } });
+    const message = expect.stringMatching(/Python is not installed on the Cloud PC, and the file tools need it/);
+    await expect(computer.readFile('a.txt')).rejects.toMatchObject({ message });
+    await expect(computer.writeFile('a.txt', new Uint8Array(1))).rejects.toMatchObject({ message });
+    await expect(computer.listFiles('notes')).rejects.toMatchObject({ message });
+  });
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
