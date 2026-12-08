@@ -1,5 +1,5 @@
 /** Maps Playwright-style key names (what the agent and the browser UI use) to X11 keysym names for xdotool. */
-import { normalizeKey, normalizeKeys, parseKeyChord } from '@botdesk/computer-core';
+import { normalizeKey, normalizeKeys, parseKeyChord } from '@botdesk/computer-core/local';
 
 const KEYSYMS: Record<string, string> = {
   Control: 'ctrl',

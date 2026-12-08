@@ -17,7 +17,7 @@ import type {
   ScreenshotOptions,
   Unsubscribe,
 } from '@botdesk/shared';
-import { isModifierKey, normalizeKeys } from '@botdesk/computer-core';
+import { isModifierKey, normalizeKeys } from '@botdesk/computer-core/local';
 import type { DesktopButton, DesktopDriver } from './driver';
 
 export const HUMAN_CONTROL_ERROR = 'screen_controlled_by_human';

@@ -38,7 +38,7 @@ import type {
   TargetDescription,
   Unsubscribe,
 } from '@botdesk/shared';
-import type { WorkspaceFs } from '@botdesk/computer-core';
+import type { WorkspaceFs } from '@botdesk/computer-core/local';
 import { PROTOCOL_VERSION } from '@botdesk/computer-core/remote';
 import type { ImportStateBody, ServerStatus } from '@botdesk/computer-core/remote';
 import { DesktopScreen } from './desktop/desktop-screen';

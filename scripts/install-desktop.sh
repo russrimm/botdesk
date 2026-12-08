@@ -68,7 +68,7 @@ apt_install() {
 log "System packages (desktop, input, capture, fonts, tools)"
 apt-get -o Acquire::Retries=5 update
 apt_install \
-  ca-certificates curl wget gnupg xz-utils unzip zip tar gzip git jq procps psmisc less nano python3 \
+  ca-certificates libnss3-tools curl wget gnupg xz-utils unzip zip tar gzip git jq procps psmisc less nano python3 \
   xvfb openbox x11vnc novnc websockify \
   xdotool imagemagick scrot x11-utils x11-xserver-utils x11-apps xclip xsel wmctrl dbus-x11 xterm \
   fonts-liberation fonts-dejavu-core fonts-noto-color-emoji fonts-freefont-ttf

@@ -457,7 +457,7 @@ else
     # Content tag: unchanged sources keep the same tag, so unchanged images are not rebuilt.
     if command -v sha256sum > /dev/null 2>&1; then SHA256=(sha256sum); else SHA256=(shasum -a 256); fi
     if [[ "$context" == "." ]]; then
-      hash_inputs=(src/computer-server src/computer-core src/shared package.json package-lock.json tsconfig.base.json)
+      hash_inputs=(src/computer-server src/computer-core src/shared package.json package-lock.json tsconfig.base.json scripts/build-computer-server.mjs scripts/install-desktop.sh)
     else
       hash_inputs=("$context")
     fi

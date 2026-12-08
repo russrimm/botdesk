@@ -490,7 +490,7 @@ else {
 
         # Content tag: unchanged sources keep the same tag, so unchanged images are not rebuilt.
         $hashInputs = if ($context -eq '.') {
-            @('src/computer-server', 'src/computer-core', 'src/shared', 'package.json', 'package-lock.json', 'tsconfig.base.json')
+            @('src/computer-server', 'src/computer-core', 'src/shared', 'package.json', 'package-lock.json', 'tsconfig.base.json', 'scripts/build-computer-server.mjs', 'scripts/install-desktop.sh')
         } else { @($context) }
         $files = foreach ($item in $hashInputs) {
             if (Test-Path -LiteralPath $item -PathType Container) {

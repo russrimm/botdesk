@@ -34,7 +34,10 @@ COPY --from=build /app/dist/computer-server/main.mjs /opt/botdesk/computer/main.
 
 # COMPUTER_PORT falls back to PORT (the session pool sets PORT to its target port). Set COMPUTER_TOKEN to require a bearer token;
 # without it the platform authenticates (Entra-protected sandbox port, session pool Executor role).
+# NODE_EXTRA_CA_CERTS: node and npm do not read the system certificate store, which is where the ACA Sandbox egress proxy installs
+# its CA at boot (the file exists in the image; the CA is appended to it when the sandbox starts). Chromium is handled by trust-store.ts.
 ENV NODE_ENV=production \
+    NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt \
     COMPUTER_PORT=8080 \
     COMPUTER_HOST=0.0.0.0 \
     DISPLAY=:99 \

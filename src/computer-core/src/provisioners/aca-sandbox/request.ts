@@ -27,7 +27,7 @@ export interface SandboxRequestSettings {
   computerId: string;
   /** Group disk image to boot from (created from the OCI image by the provisioner). */
   diskImageId?: string;
-  /** Restore from this snapshot instead of the base image (CPU/memory/disk then come from the snapshot). */
+  /** Restore from this snapshot instead of the base image (CPU, memory, disk and the environment then come from the snapshot). */
   snapshotId?: string;
   port?: number;
   /** Entra tenant of the port authentication. Required: scripted callers need a tenant on the port. */
@@ -86,20 +86,24 @@ export function buildCreateRequest(settings: SandboxRequestSettings): CreateSand
   return {
     labels: computerLabels(settings.userId, settings.computerId),
     sourcesRef: settings.snapshotId ? { snapshot: { id: settings.snapshotId } } : { diskImage: { id: settings.diskImageId ?? '' } },
+    // A snapshot carries its own resources and environment (live: the service rejects either on a restore, 400 InvalidRequest).
+    // The environment holds the app-level token, which the Hub derives from a stable secret, so the restored computer still accepts it.
     ...(settings.snapshotId
       ? {}
-      : { resources: { cpu: settings.cpu ?? '2000m', memory: settings.memory ?? '4096Mi', ...(settings.disk ? { disk: settings.disk } : {}) } }),
-    environment: {
-      COMPUTER_PORT: String(port),
-      COMPUTER_HOST: '0.0.0.0',
-      COMPUTER_BACKEND: 'aca-sandbox',
-      COMPUTER_STATE_MODE: 'suspendable',
-      DISPLAY: ':99',
-      ENABLE_VNC: '0',
-      RUN_AS_USER: 'bot',
-      ...(settings.computerToken ? { COMPUTER_TOKEN: settings.computerToken } : {}),
-      ...(settings.environment ?? {}),
-    },
+      : {
+          resources: { cpu: settings.cpu ?? '2000m', memory: settings.memory ?? '4096Mi', ...(settings.disk ? { disk: settings.disk } : {}) },
+          environment: {
+            COMPUTER_PORT: String(port),
+            COMPUTER_HOST: '0.0.0.0',
+            COMPUTER_BACKEND: 'aca-sandbox',
+            COMPUTER_STATE_MODE: 'suspendable',
+            DISPLAY: ':99',
+            ENABLE_VNC: '0',
+            RUN_AS_USER: 'bot',
+            ...(settings.computerToken ? { COMPUTER_TOKEN: settings.computerToken } : {}),
+            ...(settings.environment ?? {}),
+          },
+        }),
     ports: [
       {
         name: COMPUTER_PORT_NAME,

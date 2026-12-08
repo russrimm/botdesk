@@ -14,7 +14,7 @@ import { pipeline } from 'node:stream/promises';
 import { createGunzip, createGzip } from 'node:zlib';
 import { Readable } from 'node:stream';
 import { BotdeskError } from '@botdesk/shared';
-import type { WorkspaceFs } from '@botdesk/computer-core';
+import type { WorkspaceFs } from '@botdesk/computer-core/local';
 import {
   PROTOCOL_VERSION,
   STATE_BUNDLE_ENTRIES,

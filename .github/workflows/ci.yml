@@ -37,6 +37,9 @@ jobs:
           BOTDESK_TEST_TIER: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'full' || 'unit' }}
       - run: npm run build
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+      # The computer image installs only what this bundle declares; the script fails on any other static external import.
+      - run: npm run build:computer
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
       # The real PWA against a real hub with the scripted model (needs the built web app).
       - run: npm run e2e
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
