@@ -137,6 +137,8 @@ describe('LocalChromiumComputer live view and take-over', () => {
       await send({ type: 'mouse', action: 'down', x: m.target.x, y: m.target.y, button: 'middle' });
       await send({ type: 'mouse', action: 'up', x: m.target.x, y: m.target.y, button: 'middle' });
       await send({ type: 'mouse', action: 'wheel', x: m.target.x, y: m.target.y, deltaY: 90, deltaX: 10 });
+      // The browser delivers wheel events to the page asynchronously (Playwright does not wait for it), unlike clicks.
+      await waitFor(async () => (await log(id)).includes('wheel dx=10 dy=90'), 5000, 'the wheel event in the page log');
       const text = await log(id);
       expect(text).toContain('dblclick button=0');
       expect(text).toContain('contextmenu button=2');

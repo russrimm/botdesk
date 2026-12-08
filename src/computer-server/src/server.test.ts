@@ -8,7 +8,7 @@ import { FakeDesktopDriver } from './desktop/fake-driver';
 import { createHost } from './host';
 import type { LinuxDesktopComputer } from './linux-desktop-computer';
 import { createComputerServer } from './server';
-import { makeTempDir, removeDir } from './test-support';
+import { dirEnv, makeTempDir, removeDir } from './test-support';
 
 const SECRET = 'S3cr3t-Value-Do-Not-Log-12345';
 const TOKEN = 'test-token-not-a-real-secret';
@@ -26,7 +26,7 @@ interface Harness {
 async function makeServer(options: { token?: string | null } = {}): Promise<Harness> {
   const dir = await makeTempDir('srv-');
   const token = options.token === null ? undefined : (options.token ?? TOKEN);
-  const config = loadConfig({ DATA_DIR: dir, COMPUTER_PORT: '0', COMPUTER_HOST: '127.0.0.1', DESKTOP_ENABLED: '1', ...(token ? { COMPUTER_TOKEN: token } : {}) });
+  const config = loadConfig({ ...dirEnv(dir), COMPUTER_PORT: '0', COMPUTER_HOST: '127.0.0.1', DESKTOP_ENABLED: '1', ...(token ? { COMPUTER_TOKEN: token } : {}) });
   const browser = new FakeComputer({ id: 'fake-browser', startUrl: 'https://example.com/login', backend: 'local-chromium' });
   const driver = new FakeDesktopDriver({ title: 'Fake desktop' });
   const computer = createHost(config, { browser, desktopDriver: driver, desktopSettleMs: 0 });
@@ -250,7 +250,7 @@ describe('computer-server routes', () => {
     it('is unavailable on a host without an X display', async () => {
       const dir = await makeTempDir('nodesk-');
       try {
-        const config = loadConfig({ DATA_DIR: dir, COMPUTER_PORT: '0', DESKTOP_ENABLED: '0' });
+        const config = loadConfig({ ...dirEnv(dir), COMPUTER_PORT: '0', DESKTOP_ENABLED: '0' });
         const computer = createHost(config, { browser: new FakeComputer(), desktopDriver: null });
         const app = await createComputerServer({ computer });
         const status = (await app.inject({ method: 'GET', url: '/v1/status' })).json();
