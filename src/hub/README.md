@@ -28,6 +28,8 @@ $env:FOUNDRY_DEPLOYMENT = "gpt-6-luna"
 npm run dev -w @botdesk/hub
 ```
 
+To avoid retyping settings, put them in a `.env` file at the repository root (git-ignored; `.env.example` lists every setting). `npm run dev` and `npm start` load it when it exists, a variable already set in your shell wins over it, and the hub reads it only at start, so restart after editing. The e2e and live scripts start the hub directly and ignore it.
+
 `AUTH_MODE=dev` (the default) signs everybody in as one dev user; the `x-botdesk-dev-user: <alias>` header selects another
 user, which is how isolation is tested. `AUTH_MODE=entra` trusts the `X-MS-CLIENT-PRINCIPAL*` headers set by Container Apps
 authentication, and only on routes the platform authenticates (never `/api/health` or `/hooks/*`).
@@ -58,7 +60,7 @@ npm run dev -w @botdesk/hub
 
 ## Configuration
 
-All settings come from the environment (`src/config.ts` validates them; empty values count as unset).
+All settings come from the environment (`src/config.ts` validates them; empty values count as unset). `npm run dev` and `npm start` fill the environment from a `.env` file at the repository root when there is one.
 
 | Variable | Default | Meaning |
 |---|---|---|
