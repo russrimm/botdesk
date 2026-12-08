@@ -341,7 +341,7 @@ Greenfield — components are planned, not detected.
 2. The ACA Sandbox backend was validated live (20 checks, `scripts/live-aca-sandbox.mjs`). Ask the user before the next billable step: the Playwright workspace and anything with the session pool.
 3. Work through `docs/ROADMAP.md` ("Next, in this order") to validate the Azure backends live, then `node scripts/live-e2e.mjs` against the deployed hub (`HUB_URL=...`).
 4. Optional hardening (`docs/INFRA.md` section 11): restrict sign-in to a group, a narrower Key Vault role, a private path to ACR and the Foundry account, controlled egress.
-5. Add the optional telemetry packages to the hub image if Application Insights traces are wanted (the hub logs a warning at start until then).
+5. ~~Add the optional telemetry packages to the hub image~~ Done: the image installs `@azure/monitor-opentelemetry` and `@opentelemetry/api` and starts Node with the Azure Monitor ESM loader. Requests, dependencies and metrics from the deployed hub (role `botdesk-hub`) were verified in Application Insights (`docs/INFRA.md` section 12).
 
 ---
 

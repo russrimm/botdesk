@@ -1,13 +1,15 @@
 /**
- * Optional Azure Monitor / Application Insights telemetry (unvalidated against a live Application Insights resource).
+ * Optional Azure Monitor / Application Insights telemetry.
  *
  * `initTelemetry()` is a no-op unless `APPLICATIONINSIGHTS_CONNECTION_STRING` is set. When it is set, the
- * `@azure/monitor-opentelemetry` package is imported lazily (it is not a hard dependency of the hub) and
+ * `@azure/monitor-opentelemetry` package is imported lazily (it is an optional dependency of the hub) and
  * `useAzureMonitor({ azureMonitorExporterOptions: { connectionString } })` is called, as documented on Microsoft Learn.
  * Learn also recommends calling `useAzureMonitor` BEFORE other libraries load (ESM apps: `node --import
- * @azure/monitor-opentelemetry/loader`); initializing lazily here still exports the spans created with `withSpan`, but
- * automatic instrumentation of already-loaded libraries needs the loader. Do not initialize another OpenTelemetry distro
- * (for example `@microsoft/opentelemetry`) in the same process.
+ * @azure/monitor-opentelemetry/loader`). The hub is one esbuild ESM bundle, so `node:http` is loaded before this runs; the
+ * hub image therefore starts Node with that `--import` flag (src/hub/Dockerfile), which is what lets the HTTP server and
+ * outgoing calls show up as requests and dependencies. Without it only metrics and the spans created with `withSpan` are
+ * exported (verified: no request telemetry). The role name comes from `OTEL_SERVICE_NAME` (the image sets `botdesk-hub`).
+ * Do not initialize another OpenTelemetry distro (for example `@microsoft/opentelemetry`) in the same process.
  *
  * The packages are imported through a variable specifier so TypeScript, Vite and esbuild do not require them at build time.
  */
