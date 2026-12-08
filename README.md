@@ -66,6 +66,14 @@ scripts\wsl-status.ps1 ; scripts\wsl-stop.ps1 ; scripts\wsl-remove.ps1 -Yes
 | `node scripts/live-e2e.mjs --start --suite wsl` | The same idea on the WSL2 Linux desktop: a shell command, a real desktop app (xterm), the web from a headed browser. |
 | `npm run test:wsl -w @botdesk/computer-server` | The computer-server against the real distro (builds the bundle first). |
 
+CI runs lint, type checks, non-browser unit tests, and Bicep validation on PRs and
+pushes to `main`. The complete test suite (including real Chromium), production
+build, and PWA E2E suite run daily at 07:37 UTC or through **Run workflow**.
+`BOTDESK_TEST_TIER=unit` selects the fast unit tier; ordinary `npm test` still runs
+every test. Browser-backed tests are listed in `vitest.config.ts`; add new real-browser
+tests there so the unit tier never needs a Chromium installation. Fast and full
+runs have separate cancellation groups.
+
 ## Deploy to Azure
 
 `azd` and Bicep, subscription scope: Container Apps (the hub and the PWA) in a virtual network, a sandbox group, Cosmos DB (serverless, Entra only), Key Vault, Blob Storage (all three behind private endpoints, public access off), ACR, Log Analytics and Application Insights, two managed identities, and optional Playwright Workspaces and session pool. It reuses an existing Foundry resource and only adds role assignments.

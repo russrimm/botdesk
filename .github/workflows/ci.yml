@@ -4,13 +4,21 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: '37 7 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'full' || 'fast' }}
+  cancel-in-progress: true
+
 jobs:
   build-test:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -20,13 +28,18 @@ jobs:
       - run: npm ci
       # Playwright is a workspace dependency (not linked at the repo root).
       - name: Install Chromium for browser tests
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: npm exec -w @botdesk/computer-core -- playwright install --with-deps chromium
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test
+        env:
+          BOTDESK_TEST_TIER: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'full' || 'unit' }}
       - run: npm run build
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
       # The real PWA against a real hub with the scripted model (needs the built web app).
       - run: npm run e2e
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
       - name: Keep E2E traces
         if: failure()
         uses: actions/upload-artifact@v4
@@ -36,9 +49,11 @@ jobs:
             tests/e2e/.results
             tests/e2e/playwright-report
           if-no-files-found: ignore
+          retention-days: 3
 
   bicep:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - name: Build and lint Bicep
