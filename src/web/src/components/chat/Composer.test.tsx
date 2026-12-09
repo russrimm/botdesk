@@ -32,6 +32,7 @@ function setup(extra: { replyTo?: { id: string; name: string; snippet: string } 
 const fileInput = (): HTMLInputElement => document.querySelector('input[type="file"]') as HTMLInputElement;
 
 afterEach(() => {
+  vi.restoreAllMocks();
   Reflect.deleteProperty(window, 'SpeechRecognition');
   Reflect.deleteProperty(window, 'webkitSpeechRecognition');
 });
@@ -52,27 +53,117 @@ describe('Composer sending', () => {
     expect(store.getState().ui.composer[KEY]).toBe('');
   });
 
-  it('sends on Ctrl+Enter and Cmd+Enter but treats plain Enter as a new line', async () => {
+  it('sends the trimmed text on Enter and leaves no line break behind', async () => {
     const user = userEvent.setup();
-    const { onSend, box } = setup();
-    await user.type(box, 'line one{Enter}line two');
-    expect(box.value).toBe('line one\nline two');
-    expect(onSend).not.toHaveBeenCalled();
-    await user.keyboard('{Control>}{Enter}{/Control}');
+    const { onSend, box, store } = setup();
+    await user.type(box, '  Find the best chair  {Enter}');
     expect(onSend).toHaveBeenCalledTimes(1);
-    expect(onSend.mock.calls[0]?.[0]).toMatchObject({ text: 'line one\nline two' });
-    await user.type(box, 'again');
-    await user.keyboard('{Meta>}{Enter}{/Meta}');
-    expect(onSend).toHaveBeenCalledTimes(2);
-    expect(onSend.mock.calls[1]?.[0]).toMatchObject({ text: 'again' });
+    expect(onSend).toHaveBeenCalledWith({ text: 'Find the best chair', attachments: undefined, replyToId: undefined });
+    expect(box.value).toBe('');
+    expect(store.getState().ui.composer[KEY]).toBe('');
   });
 
-  it('does nothing on Ctrl+Enter when empty', async () => {
+  it('inserts a line break at the caret on Ctrl+Enter, replaces a selection, and keeps the caret after the break', async () => {
+    const user = userEvent.setup();
+    const { onSend, box, store } = setup();
+    await user.type(box, 'one two');
+    box.setSelectionRange(3, 3);
+    await user.keyboard('{Control>}{Enter}{/Control}');
+    expect(box.value).toBe('one\n two');
+    expect(store.getState().ui.composer[KEY]).toBe('one\n two');
+    expect([box.selectionStart, box.selectionEnd]).toEqual([4, 4]);
+
+    await user.clear(box);
+    await user.type(box, 'one two');
+    box.setSelectionRange(3, 4);
+    await user.keyboard('{Control>}{Enter}{/Control}');
+    expect(box.value).toBe('one\ntwo');
+    expect([box.selectionStart, box.selectionEnd]).toEqual([4, 4]);
+
+    // Typing continues at the caret, not at the end.
+    await user.keyboard('X');
+    expect(box.value).toBe('one\nXtwo');
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it.each(['Control', 'Meta', 'Shift', 'Alt'])('treats %s+Enter as exactly one line break, never a send', async (modifier) => {
+    const user = userEvent.setup();
+    const { onSend, box } = setup();
+    await user.type(box, 'ab');
+    box.setSelectionRange(1, 1);
+    await user.keyboard(`{${modifier}>}{Enter}{/${modifier}}`);
+    expect(box.value).toBe('a\nb');
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it('collapses a selected line break to a caret after it, even though the text does not change', async () => {
+    const user = userEvent.setup();
+    const { box } = setup();
+    await user.type(box, 'a');
+    await user.keyboard('{Control>}{Enter}{/Control}');
+    await user.type(box, 'b');
+    box.setSelectionRange(1, 2);
+    await user.keyboard('{Control>}{Enter}{/Control}');
+    expect(box.value).toBe('a\nb');
+    expect([box.selectionStart, box.selectionEnd]).toEqual([2, 2]);
+    await user.keyboard('X');
+    expect(box.value).toBe('a\nXb');
+  });
+
+  it('scrolls the box to the caret only when a line break lands below the visible lines', async () => {
+    const user = userEvent.setup();
+    const { box } = setup();
+    await user.type(box, 'one two');
+    // jsdom has no layout: fake a 100px box over 400px of text, and 300px of text up to the caret.
+    Object.defineProperty(box, 'clientHeight', { configurable: true, value: 100 });
+    Object.defineProperty(box, 'scrollHeight', { configurable: true, value: 400 });
+    const heightToCaret = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(300);
+    box.setSelectionRange(3, 3);
+    await user.keyboard('{Control>}{Enter}{/Control}');
+    expect(box.scrollTop).toBe(200);
+
+    heightToCaret.mockReturnValue(250);
+    await user.keyboard('{Control>}{Enter}{/Control}');
+    expect(box.scrollTop).toBe(200);
+  });
+
+  it('does nothing on Enter when there is nothing to send, without adding a line break', async () => {
     const user = userEvent.setup();
     const { onSend, box } = setup();
     await user.click(box);
-    await user.keyboard('{Control>}{Enter}{/Control}');
+    await user.keyboard('{Enter}');
+    expect(box.value).toBe('');
+    await user.type(box, '   {Enter}');
+    expect(box.value).toBe('   ');
     expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it('sends on Enter when only an attachment is waiting', async () => {
+    const user = userEvent.setup();
+    const { onSend, box } = setup();
+    await user.upload(fileInput(), new File(['hello notes'], 'notes.txt', { type: 'text/plain' }));
+    await screen.findByRole('list', { name: 'Attachments' });
+    await user.type(box, '{Enter}');
+    expect(onSend).toHaveBeenCalledWith({
+      text: '',
+      attachments: [{ name: 'notes.txt', mime: 'text/plain', dataBase64: btoa('hello notes') }],
+      replyToId: undefined,
+    });
+    expect(box.value).toBe('');
+    expect(screen.queryByRole('list', { name: 'Attachments' })).toBeNull();
+  });
+
+  it('leaves an Enter that confirms an IME composition to the IME', async () => {
+    const user = userEvent.setup();
+    const { onSend, box } = setup();
+    await user.type(box, 'にほん');
+    // Chrome flags the confirming Enter as composing; Safari reports it after compositionend, as keyCode 229.
+    expect(fireEvent.keyDown(box, { key: 'Enter', isComposing: true })).toBe(true);
+    expect(fireEvent.keyDown(box, { key: 'Enter', keyCode: 229 })).toBe(true);
+    expect(onSend).not.toHaveBeenCalled();
+    expect(box.value).toBe('にほん');
+    await user.keyboard('{Enter}');
+    expect(onSend.mock.calls[0]?.[0]).toMatchObject({ text: 'にほん' });
   });
 
   it('shows the reply context, sends replyToId, and clears the reply', async () => {
@@ -101,9 +192,20 @@ describe('Composer mentions', () => {
     expect(box.value).toBe('ask @LedgerPro ');
     expect(screen.queryByRole('listbox')).toBeNull();
     expect(onSend).not.toHaveBeenCalled();
-    await user.type(box, 'check invoices');
-    await user.keyboard('{Control>}{Enter}{/Control}');
+    await user.type(box, 'check invoices{Enter}');
+    expect(onSend).toHaveBeenCalledTimes(1);
     expect(onSend.mock.calls[0]?.[0]).toMatchObject({ text: 'ask @LedgerPro check invoices' });
+  });
+
+  it('inserts a line break instead of a mention on Ctrl+Enter', async () => {
+    const user = userEvent.setup();
+    const { onSend, box } = setup();
+    await user.type(box, 'ask @Le');
+    expect(screen.getByRole('listbox')).toBeTruthy();
+    await user.keyboard('{Control>}{Enter}{/Control}');
+    expect(box.value).toBe('ask @Le\n');
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(onSend).not.toHaveBeenCalled();
   });
 
   it('lists every Bot and group for a bare @, supports arrow keys, mouse selection and Escape', async () => {
@@ -134,6 +236,22 @@ describe('Composer mentions', () => {
     await user.clear(box);
     await user.type(box, 'write to sam@exam');
     expect(screen.queryByRole('listbox')).toBeNull();
+  });
+});
+
+describe('Composer hint', () => {
+  it('teaches Enter to send and Ctrl+Enter (⌘ on a Mac) for a new line once there is text', async () => {
+    const user = userEvent.setup();
+    const { box, container } = setup();
+    const hint = (): string | null | undefined => container.querySelector('.composer__hint--keys')?.textContent;
+    expect(hint()).toBe('@ to mention a Bot · drop or paste files to attach');
+    await user.type(box, 'hi');
+    expect(hint()).toBe('Enter to send · Ctrl + Enter for a new line · @ to mention');
+    expect(box.getAttribute('enterkeyhint')).toBe('send');
+
+    vi.spyOn(window.navigator, 'platform', 'get').mockReturnValue('MacIntel');
+    await user.type(box, '!');
+    expect(hint()).toBe('Enter to send · ⌘ + Enter for a new line · @ to mention');
   });
 });
 

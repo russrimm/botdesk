@@ -54,6 +54,52 @@ function readAsBase64(file: File): Promise<string> {
 
 const isMac = (): boolean => /Mac|iPhone|iPad/i.test(globalThis.navigator?.platform ?? '');
 
+const MIRRORED_STYLES = [
+  'direction',
+  'fontFamily',
+  'fontSize',
+  'fontStyle',
+  'fontWeight',
+  'letterSpacing',
+  'lineHeight',
+  'paddingTop',
+  'paddingRight',
+  'paddingBottom',
+  'paddingLeft',
+  'tabSize',
+  'textIndent',
+  'textTransform',
+  'wordBreak',
+  'wordSpacing',
+] as const;
+
+/**
+ * Scrolls a textarea down far enough to show the line the caret is on. Moving the caret from script does not scroll in
+ * every browser, so the wrapped height of the text up to the caret is measured on a hidden copy of the box.
+ */
+function revealCaret(el: HTMLTextAreaElement, index: number): void {
+  if (el.scrollHeight <= el.clientHeight) return;
+  const copy = document.createElement('div');
+  const style = getComputedStyle(el);
+  for (const name of MIRRORED_STYLES) copy.style[name] = style[name];
+  Object.assign(copy.style, {
+    position: 'absolute',
+    top: '0',
+    left: '-9999px',
+    visibility: 'hidden',
+    boxSizing: 'border-box',
+    width: `${el.clientWidth}px`,
+    whiteSpace: 'pre-wrap',
+    overflowWrap: 'break-word',
+  });
+  // The zero-width space keeps a trailing line break from collapsing, so the caret's own line is counted.
+  copy.textContent = `${el.value.slice(0, index)}\u200b`;
+  document.body.append(copy);
+  const bottom = copy.offsetHeight;
+  copy.remove();
+  if (bottom > el.scrollTop + el.clientHeight) el.scrollTop = bottom - el.clientHeight;
+}
+
 interface ComposerProps {
   convKey: ConvKey;
   placeholder: string;
@@ -92,6 +138,7 @@ export function Composer({ convKey, placeholder, mentionOptions, replyTo, onCanc
     el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
     if (pendingCaret.current !== null) {
       el.setSelectionRange(pendingCaret.current, pendingCaret.current);
+      revealCaret(el, pendingCaret.current);
       pendingCaret.current = null;
     }
   }, [text]);
@@ -190,7 +237,24 @@ export function Composer({ convKey, placeholder, mentionOptions, replyTo, onCanc
     onCancelReply();
   };
 
+  // Replaces the selection with a line feed. The caret goes through pendingCaret because React rewrites the value.
+  const insertLineBreak = (el: HTMLTextAreaElement): void => {
+    const { value, selectionStart: from, selectionEnd: to } = el;
+    const next = `${value.slice(0, from)}\n${value.slice(to)}`;
+    setCaret(from + 1);
+    setHighlight(0);
+    if (next === value) {
+      el.setSelectionRange(from + 1, from + 1);
+      return;
+    }
+    pendingCaret.current = from + 1;
+    setText(next);
+  };
+
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
+    // An Enter that confirms an IME composition belongs to the IME. Safari reports it after compositionend, as keyCode 229.
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    const plainEnter = event.key === 'Enter' && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey;
     if (popupOpen) {
       if (event.key === 'ArrowDown') {
         event.preventDefault();
@@ -202,7 +266,7 @@ export function Composer({ convKey, placeholder, mentionOptions, replyTo, onCanc
         setHighlight((active - 1 + matches.length) % matches.length);
         return;
       }
-      if ((event.key === 'Enter' || event.key === 'Tab') && !event.ctrlKey && !event.metaKey) {
+      if (plainEnter || (event.key === 'Tab' && !event.ctrlKey && !event.metaKey)) {
         const option = matches[active];
         if (option) {
           event.preventDefault();
@@ -216,10 +280,11 @@ export function Composer({ convKey, placeholder, mentionOptions, replyTo, onCanc
         return;
       }
     }
-    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
-      event.preventDefault();
-      send();
-    }
+    if (event.key !== 'Enter') return;
+    // Always cancel the browser's own Enter, so it never leaves a stray line break, even when there is nothing to send.
+    event.preventDefault();
+    if (plainEnter) send();
+    else insertLineBreak(event.currentTarget);
   };
 
   const onChange = (event: ChangeEvent<HTMLTextAreaElement>): void => {
@@ -320,6 +385,7 @@ export function Composer({ convKey, placeholder, mentionOptions, replyTo, onCanc
           aria-controls={popupOpen ? popupId : undefined}
           aria-activedescendant={popupOpen ? `${popupId}-${active}` : undefined}
           aria-autocomplete="list"
+          enterKeyHint="send"
           onChange={onChange}
           onKeyDown={onKeyDown}
           onKeyUp={(event) => setCaret(event.currentTarget.selectionStart)}
@@ -347,11 +413,22 @@ export function Composer({ convKey, placeholder, mentionOptions, replyTo, onCanc
         <p className="composer__hint composer__hint--keys">
           {hasText ? (
             <>
-              <kbd>{isMac() ? '⌘' : 'Ctrl'}</kbd> + <kbd>Enter</kbd> to send · <kbd>@</kbd> to mention
+              <span>
+                <kbd>Enter</kbd> to send ·
+              </span>{' '}
+              <span>
+                <kbd>{isMac() ? '⌘' : 'Ctrl'}</kbd> + <kbd>Enter</kbd> for a new line ·
+              </span>{' '}
+              <span>
+                <kbd>@</kbd> to mention
+              </span>
             </>
           ) : (
             <>
-              <kbd>@</kbd> to mention a Bot · drop or paste files to attach
+              <span>
+                <kbd>@</kbd> to mention a Bot ·
+              </span>{' '}
+              <span>drop or paste files to attach</span>
             </>
           )}
         </p>
