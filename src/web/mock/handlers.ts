@@ -1,6 +1,8 @@
 import type {
   ApiEndpoints,
   Approval,
+  BackendKind,
+  BackendStatus,
   Bot,
   CsvImportResult,
   Endpoint,
@@ -57,6 +59,30 @@ const registrable = (site: string): string => {
   const host = site.replace(/^https?:\/\//, '').split('/')[0] ?? site;
   return host.split('.').slice(-2).join('.');
 };
+
+/** What the mock hub can run: the demo computer and a local browser. The rest "need settings", like a hub without them. */
+const MOCK_BACKENDS: BackendStatus[] = [
+  { kind: 'local-chromium', available: true },
+  { kind: 'local-linux-desktop', available: false, reason: 'It needs a Windows host with WSL2.' },
+  {
+    kind: 'aca-sandbox',
+    available: false,
+    missing: ['SANDBOX_IMAGE', 'SANDBOX_IDENTITY_ID', 'SANDBOX_GROUP', 'SANDBOX_REGION', 'AZURE_TENANT_ID', 'AZURE_SUBSCRIPTION_ID', 'AZURE_RESOURCE_GROUP'],
+  },
+  { kind: 'aca-session', available: false, missing: ['SESSION_POOL_ENDPOINT'] },
+  { kind: 'foundry-browser', available: false, missing: ['PLAYWRIGHT_WORKSPACE_ID', 'PLAYWRIGHT_REGION'] },
+  { kind: 'w365-agents', available: false, missing: ['W365_POOL_ID', 'W365_SESSION_API', 'W365_TOKEN_SCOPE'] },
+  { kind: 'mock', available: true },
+];
+
+/** Like the hub: a backend that cannot run here is refused, never saved. */
+function assertUsable(backend: BackendKind): void {
+  const status = MOCK_BACKENDS.find((b) => b.kind === backend);
+  if (status?.available === false) {
+    const why = status.missing ? `is not configured: set ${status.missing.join(', ')}.` : `cannot run here. ${status.reason ?? ''}`.trim();
+    throw new BotdeskError('computer_unavailable', `The ${backend} backend ${why}`, 503);
+  }
+}
 
 function parseCsv(csv: string): string[][] {
   const rows: string[][] = [];
@@ -157,6 +183,7 @@ export function createHandlers(hub: MockHub, scenarios: Scenarios, screens: Scre
     }),
     'GET /api/me': () => ({ user: hub.user, settings: hub.settings, mail: hub.mail }),
     'PATCH /api/settings': ({ body }) => {
+      if (body.defaultBackend && body.defaultBackend !== hub.settings.defaultBackend) assertUsable(body.defaultBackend);
       hub.settings = { ...hub.settings, ...body };
       hub.record('settings.updated', { keys: Object.keys(body) });
       return { settings: hub.settings };
@@ -464,6 +491,7 @@ export function createHandlers(hub: MockHub, scenarios: Scenarios, screens: Scre
 
     // -- computer -------------------------------------------------------------------
     'GET /api/computer': () => hub.snapshot(),
+    'GET /api/computer/backends': () => ({ default: 'mock', backends: MOCK_BACKENDS }),
     'POST /api/computer/start': () => {
       if (hub.computer.state === 'running' || hub.computer.state === 'starting') return hub.snapshot();
       hub.computer = { ...hub.computer, state: 'starting', detail: 'Starting…' };
@@ -512,6 +540,7 @@ export function createHandlers(hub: MockHub, scenarios: Scenarios, screens: Scre
       return { networkPolicy: body };
     },
     'PUT /api/computer/backend': ({ body }) => {
+      assertUsable(body.backend);
       hub.computer = { ...hub.computer, backend: body.backend, state: 'starting', detail: 'Switching backend…' };
       hub.settings = { ...hub.settings, defaultBackend: body.backend };
       hub.publishComputer();

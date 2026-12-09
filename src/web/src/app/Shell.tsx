@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import { BotSettingsDialog, NewBotDialog } from '../components/shell/BotDialogs';
 import { CommandPalette } from '../components/shell/CommandPalette';
 import { InboxPanel } from '../components/shell/InboxPanel';
@@ -22,7 +22,7 @@ import { SettingsPage } from '../pages/SettingsPage';
 import { SkillsPage } from '../pages/SkillsPage';
 import { TeachPage } from '../pages/TeachPage';
 import { VaultPage } from '../pages/VaultPage';
-import { navigate, parseRoute, useRoute, type Route } from '../router';
+import { navigate, parseRoute, routePath, useRoute, type Route } from '../router';
 import { useActions, useSelector } from '../store/context';
 import { useInbox } from '../store/hooks';
 import { LiveRegion } from '../ui/feedback';
@@ -114,6 +114,14 @@ export function Shell() {
   const closeSheet = (): void => navigate(lastConversation ?? '/');
   const showPanel = layout !== 'mobile' && panelOpen;
 
+  // Every page shares this one scroll container, so a new page would open wherever the last one was scrolled to.
+  // A layout effect, so it runs before a page's own effects (Settings scrolls to a section after it).
+  const stage = useRef<HTMLElement>(null);
+  const page = routePath(centerRoute);
+  useLayoutEffect(() => {
+    if (stage.current) stage.current.scrollTop = 0;
+  }, [page]);
+
   return (
     <div className="app" data-layout={layout} data-panel={showPanel ? 'open' : 'closed'}>
       <a
@@ -131,7 +139,7 @@ export function Shell() {
           <Rail />
         </aside>
       ) : null}
-      <main id="main" className="app__stage" tabIndex={-1} data-attention={inbox.count > 0 ? 'true' : undefined}>
+      <main id="main" ref={stage} className="app__stage" tabIndex={-1} data-attention={inbox.count > 0 ? 'true' : undefined}>
         <RouteView route={centerRoute} layout={layout} />
       </main>
       {layout === 'desktop' && showPanel ? (

@@ -4,6 +4,7 @@ import {
   BotdeskError,
   nowIso,
   type BackendKind,
+  type BackendsResponse,
   type Computer,
   type ComputerCapabilities,
   type ComputerEvent,
@@ -21,11 +22,13 @@ import {
   type Unsubscribe,
 } from '@botdesk/shared';
 import type { AcquireScreenOptions, ComputerDescriptor, RunContext, ScreenLease } from '@botdesk/agent';
+import { BACKENDS } from '../../config';
 import type { HubContext } from '../../context';
 import { AbortedError, KeyedQueue, errorText } from '../../util/async';
 import { safeAudit } from '../audit';
 import type { BotsServiceImpl } from '../bots';
 import { SERVICE_KEYS, type AuditService, type ComputerService, type ScreenInputTap } from '../types';
+import { unavailableMessage } from './backends';
 import { BackendRegistry, createComputer, defaultBackendRegistry } from './factory';
 import { FrameFanout } from './frames';
 import { LeasedComputer, type LeaseHooks } from './leased';
@@ -249,20 +252,32 @@ export class ComputerManager implements ComputerService {
     return uc.record.networkPolicy;
   }
 
-  async setBackend(userId: Id, backend: BackendKind): Promise<ComputerSnapshot> {
+  /** Which backends this hub can run (the others need settings on the hub), and the default a saved choice falls back to. */
+  backends(): BackendsResponse {
+    const { config } = this.hub;
+    return { default: config.backend, backends: BACKENDS.map((kind) => this.registry.status(kind, config)) };
+  }
+
+  /** Throws `computer_unavailable` unless the backend is wired in this build and its settings are in place. */
+  assertBackendUsable(backend: BackendKind): void {
     if (!this.registry.has(backend)) {
       throw new BotdeskError('computer_unavailable', `The ${backend} backend is not wired in this build.`, 503);
     }
+    const status = this.registry.status(backend, this.hub.config);
+    if (!status.available) throw new BotdeskError('computer_unavailable', unavailableMessage(status), 503);
+  }
+
+  async setBackend(userId: Id, backend: BackendKind): Promise<ComputerSnapshot> {
+    this.assertBackendUsable(backend);
     const uc = await this.#uc(userId);
-    if (uc.record.backend !== backend) {
+    const switching = uc.record.backend !== backend;
+    if (switching) {
       await this.#interrupt(uc, 'The computer backend is being changed.');
       await this.#discard(uc);
-      uc.record.backend = backend;
-      uc.record.state = 'stopped';
-      delete uc.record.detail;
-      delete uc.record.startedAt;
-      delete uc.record.capabilities;
-      delete uc.record.embed;
+      this.#resetRecord(uc, backend);
+    }
+    // A saved default this hub cannot run is replaced even when the computer already uses `backend` (it fell back to it).
+    if (switching || (await this.hub.users.getSettings(userId)).defaultBackend !== backend) {
       await this.hub.users.updateSettings(userId, { defaultBackend: backend });
       this.#persist(uc);
       this.#emitComputer(uc);
@@ -485,6 +500,7 @@ export class ComputerManager implements ComputerService {
 
   async #uc(userId: Id): Promise<UserComputer> {
     const settings = await this.hub.users.getSettings(userId);
+    const backend = this.#backendFor(settings.defaultBackend);
     let uc = this.#users.get(userId);
     if (!uc) {
       const id = computerIdFor(userId);
@@ -494,21 +510,45 @@ export class ComputerManager implements ComputerService {
         const record: ComputerRecord = stored ?? {
           id,
           userId,
-          backend: settings.defaultBackend,
+          backend,
           state: 'stopped',
           networkPolicy: settings.networkPolicy,
         };
-        // Nothing runs after a process restart, whatever was stored.
+        // Nothing runs after a process restart, whatever was stored, and what the computer reported then no longer applies.
         record.state = record.state === 'suspended' ? 'suspended' : 'stopped';
         delete record.startedAt;
+        delete record.detail;
         uc = { userId, record, transitioning: false, screens: new Map(), byKey: new Map(), viewers: 0, lastActive: this.#now() };
         this.#users.set(userId, uc);
       }
     }
     uc.record.networkPolicy = settings.networkPolicy;
     // The settings are the source of truth for the backend until a computer instance exists.
-    if (!uc.computer && !uc.creating && uc.record.backend !== settings.defaultBackend) uc.record.backend = settings.defaultBackend;
+    if (!uc.computer && !uc.creating && uc.record.backend !== backend) {
+      this.#resetRecord(uc, backend);
+      this.#persist(uc);
+    }
     return uc;
+  }
+
+  /**
+   * The backend a computer without an instance uses: the saved default, or the hub's own when this hub cannot run the saved
+   * one (its settings were never there, or were removed), so a user is never stuck on a backend that cannot start.
+   */
+  #backendFor(saved: BackendKind): BackendKind {
+    const { config } = this.hub;
+    if (this.registry.status(saved, config).available) return saved;
+    return this.registry.status(config.backend, config).available ? config.backend : saved;
+  }
+
+  /** The record of a computer that now belongs to `backend`: nothing about the previous one applies. */
+  #resetRecord(uc: UserComputer, backend: BackendKind): void {
+    uc.record.backend = backend;
+    uc.record.state = 'stopped';
+    delete uc.record.detail;
+    delete uc.record.startedAt;
+    delete uc.record.capabilities;
+    delete uc.record.embed;
   }
 
   #dataDir(userId: Id): string {
