@@ -9,9 +9,14 @@
  *    Edge DOM tools (semantic mode) and also support pixel mode; the single `desktop` screen is pixel mode only.
  *  - Human supervision is the vendor `ScreenShareViewer` against `screenshareUrl`, exposed as `status().embed`.
  *  - State is ephemeral: the Cloud PC is reset on release.
+ *  - Two routes reach the same tools. The session API route (above) is for registered partner applications. The gateway route
+ *    (`options.gateway`) calls the Computer-Use MCP server on the Agent 365 Tooling Gateway instead: `start()` = connect +
+ *    `StartSession`, `stop()` = `EndSession` + close. It has no screen-share URL, so `capabilities.takeover` is `none`.
+ *    See `gateway.ts`.
  *
- * Everything that talks to the service goes through `W365SessionApi` and `McpPostClient`. Nothing here has been exercised
- * against the live service: the documented APIs are implemented and tested against an in-process fake. (unvalidated)
+ * Everything that talks to the service goes through `W365SessionApi` and `McpPostClient`. The gateway route has been exercised
+ * against the live service (desktop, shell and Edge tools; see `gateway.ts`); the session API route has not: it is implemented
+ * from the documented APIs and tested against an in-process fake. (unvalidated)
  */
 import { randomUUID } from 'node:crypto';
 import { BotdeskError, DEFAULT_SCREEN_SIZE, newId } from '@botdesk/shared';
@@ -62,13 +67,14 @@ import {
 } from './files';
 import { fillSecretIntoPage, pressEnter } from './fill-secret';
 import { FrameFeed } from './frame-feed';
+import { GatewayMcpClient, assertGatewayUrl, bindGatewaySession, endGatewaySession, isGatewaySessionTool, startGatewaySession } from './gateway';
 import { MAX_NOTCHES_PER_CALL, desktopKeys, notchSteps, pixelsToNotches } from './input';
 import { HttpMcpPostClient } from './mcp-post';
-import { imageOf, parseScreenSize, parseShellResult, toolFailure } from './results';
+import { imageOf, isEdgeStarting, parseScreenSize, parseShellResult, pythonOutput, toolFailure } from './results';
 import { HttpSessionApi } from './session-api';
 import { ToolCatalog } from './tool-catalog';
 import type { EdgeContext } from './edge';
-import type { BackendLogger, McpPostClient, ToolResult, W365Options, W365SessionApi } from './types';
+import type { BackendLogger, McpPostClient, McpToolInfo, ToolResult, W365GatewayOptions, W365Options, W365SessionApi } from './types';
 import { backoffMs, clamp, imageSize, sleep } from './util';
 
 const HUMAN_CONTROL_ERROR = 'screen_controlled_by_human';
@@ -76,6 +82,8 @@ const DEFAULT_MAX_SCREENS = 10;
 const MAX_HEARTBEAT_MS = 20 * 60_000;
 const DEFAULT_HEARTBEAT_MS = 15 * 60_000;
 const MAX_WAIT_MS = 15_000;
+/** Longest ending a lost session may hold up a start or a stop (gateway route). One attempt, no retries. */
+const END_SESSION_CAP_MS = 15_000;
 const MAX_TYPE_CHARS = 20_000;
 const MAX_SHELL_TIMEOUT_MS = 30_000;
 const CORNER_FAILSAFE_PX = 5;
@@ -102,9 +110,33 @@ interface ScreenRuntime {
 
 interface ActiveSession {
   sessionId: string;
-  computerUrl: string;
-  computerId: string;
+  /** Session API route only: the Cloud PC's endpoint and id. The gateway route has neither. */
+  computerUrl: string | undefined;
+  computerId: string | undefined;
   screenshareUrl: string | undefined;
+}
+
+interface SessionApiRoute {
+  kind: 'session-api';
+  sessionApiBase: string;
+  api: W365SessionApi;
+}
+
+interface GatewayRoute {
+  kind: 'gateway';
+  url: string;
+  startTimeoutMs: number;
+  /** `StartSession` arguments: `{}` unless a browser mode is asked for. */
+  startArgs: Record<string, unknown>;
+  invalidateToken: ((rejected: string) => void) | undefined;
+}
+
+type Route = SessionApiRoute | GatewayRoute;
+
+/** The `StartSession` arguments for a browser mode: `chromium` unless told otherwise, nothing for `default`. */
+function startArguments(browserMode: W365GatewayOptions['browserMode']): Record<string, unknown> {
+  const mode = browserMode ?? 'chromium';
+  return mode === 'default' ? {} : { sessionProperties: { browserMode: mode } };
 }
 
 function mapDesktopButton(button: MouseButton | undefined): 'Left' | 'Right' | 'Middle' | 'Backward' | 'Forward' {
@@ -125,23 +157,11 @@ function mapDesktopButton(button: MouseButton | undefined): 'Left' | 'Right' | '
 export class W365Computer implements Computer {
   readonly id: string;
   readonly backend = 'w365-agents' as const;
-  readonly capabilities: ComputerCapabilities = {
-    pixel: true,
-    semantic: true,
-    shell: true,
-    files: true,
-    desktopApps: true,
-    multiScreen: false,
-    frameStreaming: 'poll',
-    takeover: 'embed',
-    state: 'ephemeral',
-    serverSideSecrets: false,
-  };
+  readonly capabilities: ComputerCapabilities;
 
   private readonly options: W365Options;
-  private readonly sessionApiBase: string;
+  private readonly route: Route;
   private readonly log: BackendLogger;
-  private readonly api: W365SessionApi;
   private readonly requestTimeoutMs: number;
   private readonly heartbeatMs: number;
   private readonly settleMs: number;
@@ -167,6 +187,11 @@ export class W365Computer implements Computer {
   private lastActivityAt = 0;
   /** Edge is launched by the first browser tool call; address reads must not launch it. */
   private edgeStarted = false;
+  /** An Edge tool has answered in this session. Until one does, the start-up errors of the Edge automation are retried. */
+  private edgeReady = false;
+  private edgeFirstCallAt: number | undefined;
+  private readonly edgeWarmupMs: number;
+  private readonly edgeWarmupPollMs: number;
   private screenCounter = 0;
   private queue: Promise<void> = Promise.resolve();
   private pending = 0;
@@ -175,12 +200,24 @@ export class W365Computer implements Computer {
 
   constructor(options: W365Options) {
     if (!options.id) throw new BotdeskError('bad_request', 'A computer id is required.', 400);
-    if (!options.poolId) throw new BotdeskError('bad_request', 'A Cloud PC agent pool id is required.', 400);
+    if (!options.gateway && !options.poolId) throw new BotdeskError('bad_request', 'A Cloud PC agent pool id is required.', 400);
     if (typeof options.getToken !== 'function') throw new BotdeskError('bad_request', 'A token provider (getToken) is required.', 400);
     this.options = options;
     this.id = options.id;
-    this.sessionApiBase = assertSessionApiBase(options.sessionApiBase);
     this.log = options.logger ?? noop;
+    this.capabilities = {
+      pixel: true,
+      semantic: true,
+      shell: true,
+      files: true,
+      desktopApps: true,
+      multiScreen: false,
+      frameStreaming: 'poll',
+      // The gateway route has no screen-share URL to embed.
+      takeover: options.gateway ? 'none' : 'embed',
+      state: 'ephemeral',
+      serverSideSecrets: false,
+    };
     this.requestTimeoutMs = options.requestTimeoutMs ?? 60_000;
     this.heartbeatMs = clamp(options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS, 1, MAX_HEARTBEAT_MS);
     this.settleMs = Math.max(0, options.settleMs ?? 400);
@@ -188,6 +225,8 @@ export class W365Computer implements Computer {
     this.maxFileBytes = options.maxFileBytes ?? 2 * 1024 * 1024;
     this.maxScreens = options.maxScreens ?? DEFAULT_MAX_SCREENS;
     this.maxReacquires = options.maxReacquires ?? 2;
+    this.edgeWarmupMs = Math.max(0, options.edgeWarmupMs ?? 240_000);
+    this.edgeWarmupPollMs = Math.max(0, options.edgeWarmupPollMs ?? 3000);
     this.retry = {
       attempts: Math.max(1, options.retry?.attempts ?? 3),
       baseDelayMs: options.retry?.baseDelayMs ?? 500,
@@ -198,17 +237,29 @@ export class W365Computer implements Computer {
       width: clamp(Math.round(options.viewport?.width ?? DEFAULT_SCREEN_SIZE.width), 200, 7680),
       height: clamp(Math.round(options.viewport?.height ?? DEFAULT_SCREEN_SIZE.height), 200, 4320),
     };
-    const sessionApiConfig = {
-      base: this.sessionApiBase,
-      poolId: options.poolId,
-      apiVersion: options.sessionApiVersion ?? '2.0',
-      getToken: options.getToken,
-      sessionKind: options.sessionKind,
-      headers: options.headers ?? {},
-      timeoutMs: options.checkoutTimeoutMs ?? 45_000,
-      logger: this.log,
-    };
-    this.api = options.sessionApiFactory ? options.sessionApiFactory(sessionApiConfig) : new HttpSessionApi(sessionApiConfig);
+    if (options.gateway) {
+      this.route = {
+        kind: 'gateway',
+        url: assertGatewayUrl(options.gateway.url),
+        startTimeoutMs: options.gateway.startTimeoutMs ?? 45_000,
+        startArgs: startArguments(options.gateway.browserMode),
+        invalidateToken: options.gateway.invalidateToken,
+      };
+    } else {
+      const sessionApiBase = assertSessionApiBase(options.sessionApiBase ?? '');
+      const sessionApiConfig = {
+        base: sessionApiBase,
+        poolId: options.poolId ?? '',
+        apiVersion: options.sessionApiVersion ?? '2.0',
+        getToken: options.getToken,
+        sessionKind: options.sessionKind,
+        headers: options.headers ?? {},
+        timeoutMs: options.checkoutTimeoutMs ?? 45_000,
+        logger: this.log,
+      };
+      const api = options.sessionApiFactory ? options.sessionApiFactory(sessionApiConfig) : new HttpSessionApi(sessionApiConfig);
+      this.route = { kind: 'session-api', sessionApiBase, api };
+    }
   }
 
   // -------------------------------------------------------------------------------------------------------------
@@ -230,7 +281,7 @@ export class W365Computer implements Computer {
     try {
       await this.acquire();
     } catch (error) {
-      const failure = toBotdeskError(error, 'Acquiring a Cloud PC');
+      const failure = this.failure(error, 'Acquiring a Cloud PC');
       this.setState('error', failure.message);
       throw failure.code === 'unauthorized' || failure.code === 'forbidden' ? failure : new BotdeskError('computer_unavailable', failure.message, 503);
     }
@@ -239,30 +290,53 @@ export class W365Computer implements Computer {
     this.startHeartbeat();
   }
 
-  /** Retries transient failures. Checkout is safe to repeat (same idempotency key); a checkin repeats harmlessly. */
-  private async withRetry<T>(label: string, operation: () => Promise<T>): Promise<T> {
+  /**
+   * The error that public methods throw. On the gateway route a refused credential is the hub's own (its managed identity, the agent
+   * identity, the grant), never the signed-in user's, so it is `computer_unavailable`: the web app reads an HTTP 401 as "signed out".
+   * The session API route keeps its established mapping.
+   */
+  private failure(error: unknown, what: string): BotdeskError {
+    const failure = toBotdeskError(error, what);
+    return this.route.kind === 'gateway' && (failure.code === 'unauthorized' || failure.code === 'forbidden')
+      ? new BotdeskError('computer_unavailable', failure.message, 503)
+      : failure;
+  }
+
+  /**
+   * Retries transient failures. Checkout is safe to repeat (same idempotency key) and so is a checkin. `StartSession` has no
+   * idempotency key, so it passes `idempotent = false`: only failures known to precede the operation are repeated.
+   */
+  private async withRetry<T>(label: string, operation: () => Promise<T>, idempotent = true): Promise<T> {
     for (let attempt = 0; ; attempt++) {
       try {
         return await operation();
       } catch (thrown) {
         const error = thrown instanceof W365Error ? thrown : undefined;
-        if (!error || attempt >= this.retry.attempts - 1 || !isRetryable(error, true)) throw thrown;
+        if (!error || attempt >= this.retry.attempts - 1 || !isRetryable(error, idempotent)) throw thrown;
         this.log('debug', 'Retrying a transient failure', { operation: label, kind: error.kind, attempt: attempt + 1 });
         await sleep(backoffMs(attempt, this.retry.baseDelayMs, this.retry.maxDelayMs));
       }
     }
   }
 
+  /**
+   * Starts a Cloud PC session by the configured route, then reads the tool catalog and the desktop size. `staleSessionId` is the
+   * session that was just lost (gateway route): it is ended from the new connection before a new session starts.
+   */
+  private acquire(staleSessionId?: string): Promise<void> {
+    return this.route.kind === 'gateway' ? this.acquireViaGateway(this.route, staleSessionId) : this.acquireViaSessionApi(this.route);
+  }
+
   /** Checkout + MCP handshake + tool catalog + desktop size. */
-  private async acquire(): Promise<void> {
+  private async acquireViaSessionApi(route: SessionApiRoute): Promise<void> {
     const idempotencyKey = randomUUID();
-    const checkout = await this.withRetry('checkout', () => this.api.checkout({ idempotencyKey }));
+    const checkout = await this.withRetry('checkout', () => route.api.checkout({ idempotencyKey }));
     let resolved: ResolvedComputer;
     let mcp: McpPostClient;
     let catalog: ToolCatalog;
     try {
       resolved = resolveComputer(checkout, {
-        sessionApiBase: this.sessionApiBase,
+        sessionApiBase: route.sessionApiBase,
         mcpApiVersion: this.options.mcpApiVersion ?? '1.0',
         ...(this.options.endpointOverrides ? { overrides: this.options.endpointOverrides } : {}),
         ...(this.options.allowedComputerHosts ? { allowedHosts: this.options.allowedComputerHosts } : {}),
@@ -289,9 +363,63 @@ export class W365Computer implements Computer {
       await this.release(checkout.sessionId);
       throw new W365Error('The Cloud PC was stopped.', { kind: 'session_lost', executed: 'no' });
     }
+    await this.activate(mcp, catalog, { sessionId: checkout.sessionId, computerUrl: resolved.computerUrl, computerId: resolved.computerId, screenshareUrl: resolved.screenshareUrl });
+  }
+
+  private gatewayClient(route: GatewayRoute): GatewayMcpClient {
+    return new GatewayMcpClient({
+      url: route.url,
+      getToken: this.options.getToken,
+      ...(route.invalidateToken ? { invalidateToken: route.invalidateToken } : {}),
+      timeoutMs: this.requestTimeoutMs,
+      logger: this.log,
+    });
+  }
+
+  /**
+   * Gateway route: connect to the Computer-Use MCP server, `StartSession`, read the tool catalog and the desktop size. The gateway's
+   * tools say to pass the session id to every remote tool call, so the client that serves the session is bound to it. (unvalidated:
+   * the remote tools, which only exist once a session does)
+   */
+  private async acquireViaGateway(route: GatewayRoute, staleSessionId?: string): Promise<void> {
+    const mcp = this.gatewayClient(route);
+    let sessionId: string | undefined;
+    let tools: McpToolInfo[];
+    let catalog: ToolCatalog;
+    try {
+      await mcp.initialize();
+      if (staleSessionId !== undefined) {
+        // A lost connection cannot end its own session, but `EndSession` takes the session id: end it from this one, before a new
+        // session starts. Best effort and bounded (the user is waiting): an unknown or already ended session is fine.
+        await this.within(END_SESSION_CAP_MS, () => endGatewaySession(mcp, staleSessionId, this.requestTimeoutMs)).catch((error: unknown) =>
+          this.log('debug', 'The lost session could not be ended; it is evicted when idle', { reason: error instanceof W365Error ? error.kind : 'unknown' }),
+        );
+      }
+      sessionId = (await this.withRetry('start session', () => startGatewaySession(mcp, route.startTimeoutMs, route.startArgs), false)).sessionId;
+      // The live gateway lists only its own session tools, and the Cloud PC tools are callable by name without being listed: a list
+      // with no Cloud PC tool in it says nothing about them, so the documented tool names are assumed.
+      tools = (await mcp.listTools().catch(() => [])).filter((tool) => !isGatewaySessionTool(tool.name));
+      catalog = new ToolCatalog(tools);
+      if (catalog.known && !catalog.has('take_screenshot')) {
+        this.log('warn', 'The Computer-Use MCP server does not list take_screenshot; its tool names may differ from the documentation');
+      }
+    } catch (error) {
+      // A Cloud PC that did start is billed until it is ended or evicted: give it back instead of leaking it.
+      await this.release(sessionId, mcp);
+      throw error;
+    }
+    if (this.stopping) {
+      await this.release(sessionId, mcp);
+      throw new W365Error('The Cloud PC was stopped.', { kind: 'session_lost', executed: 'no' });
+    }
+    await this.activate(bindGatewaySession(mcp, sessionId, tools), catalog, { sessionId, computerUrl: undefined, computerId: undefined, screenshareUrl: undefined });
+  }
+
+  /** Makes a started session current and reads the desktop size. */
+  private async activate(mcp: McpPostClient, catalog: ToolCatalog, session: ActiveSession): Promise<void> {
     this.mcp = mcp;
     this.catalog = catalog;
-    this.session = { sessionId: checkout.sessionId, computerUrl: resolved.computerUrl, computerId: resolved.computerId, screenshareUrl: resolved.screenshareUrl };
+    this.session = session;
     this.lastActivityAt = Date.now();
     try {
       const size = parseScreenSize(await mcp.callTool('get_screen_size', {}, { timeoutMs: this.requestTimeoutMs }));
@@ -301,13 +429,54 @@ export class W365Computer implements Computer {
     }
   }
 
-  /** Best-effort Checkin that never throws and never logs more than the failure kind. */
-  private async release(sessionId: string): Promise<void> {
+  /**
+   * Best-effort end of a session that never throws and never logs more than the failure kind. Session API route: Checkin. Gateway
+   * route: `EndSession`, then the MCP connection is closed (also when the session id is unknown, because `StartSession` failed).
+   */
+  private async release(sessionId: string | undefined, mcp?: McpPostClient): Promise<void> {
+    const route = this.route;
     try {
-      await this.withRetry('checkin', () => this.api.checkin({ sessionId }));
+      if (sessionId !== undefined) {
+        if (route.kind === 'gateway') {
+          if (mcp) await this.endGatewaySessionOn(route, mcp, sessionId);
+        } else {
+          await this.withRetry('checkin', () => route.api.checkin({ sessionId }));
+        }
+      }
     } catch (error) {
-      this.log('warn', 'Checkin failed; the Cloud PC will be evicted when idle', { reason: error instanceof W365Error ? error.kind : 'unknown' });
+      this.log('warn', route.kind === 'gateway' ? 'EndSession failed; the Cloud PC will be evicted when idle' : 'Checkin failed; the Cloud PC will be evicted when idle', {
+        reason: error instanceof W365Error ? error.kind : 'unknown',
+      });
     }
+    await mcp?.close?.();
+  }
+
+  /** `EndSession` on the session's own connection; when that connection is gone (its MCP session expired unnoticed), on a new one. */
+  private async endGatewaySessionOn(route: GatewayRoute, mcp: McpPostClient, sessionId: string): Promise<void> {
+    try {
+      await this.withRetry('end session', () => endGatewaySession(mcp, sessionId, this.requestTimeoutMs));
+    } catch (error) {
+      if (!(error instanceof W365Error) || error.kind !== 'session_lost') throw error;
+      const fresh = this.gatewayClient(route);
+      try {
+        await this.within(END_SESSION_CAP_MS, async () => {
+          await fresh.initialize();
+          await endGatewaySession(fresh, sessionId, this.requestTimeoutMs);
+        });
+      } finally {
+        await fresh.close();
+      }
+    }
+  }
+
+  /** Runs `task` and gives up after `ms`. The task is abandoned, not cancelled: the caller closes what it was using. */
+  private within<T>(ms: number, task: () => Promise<T>): Promise<T> {
+    const deadline = sleep(ms).then((): never => {
+      throw new W365Error('The operation timed out.', { kind: 'timeout', executed: 'maybe' });
+    });
+    // The loser of the race must never surface as an unhandled rejection.
+    deadline.catch(() => undefined);
+    return Promise.race([task(), deadline]);
   }
 
   async stop(_opts?: { suspend?: boolean }): Promise<void> {
@@ -316,10 +485,11 @@ export class W365Computer implements Computer {
     this.stopHeartbeat();
     for (const screen of [...this.screens.values()]) this.finishScreen(screen);
     const session = this.session;
+    const mcp = this.mcp;
     this.session = undefined;
     this.mcp = undefined;
-    this.edgeStarted = false;
-    if (session) await this.release(session.sessionId);
+    this.resetEdge();
+    if (session) await this.release(session.sessionId, mcp);
     this.startedAt = undefined;
     if (this.state !== 'stopped') this.setState('stopped');
   }
@@ -342,8 +512,8 @@ export class W365Computer implements Computer {
     return status;
   }
 
-  /** Identifiers the screen-share viewer needs (`baseUrl` = `computerUrl`, `computerId`). Not secrets. */
-  getSessionInfo(): { sessionId: string; computerUrl: string; computerId: string; screenshareUrl: string | undefined } | undefined {
+  /** Identifiers the screen-share viewer needs (`baseUrl` = `computerUrl`, `computerId`). Not secrets. The gateway route has no viewer: only `sessionId` is set. */
+  getSessionInfo(): { sessionId: string; computerUrl: string | undefined; computerId: string | undefined; screenshareUrl: string | undefined } | undefined {
     return this.session ? { ...this.session } : undefined;
   }
 
@@ -413,16 +583,21 @@ export class W365Computer implements Computer {
       }
       this.reacquireStreak += 1;
       const lost = this.session;
+      const lostMcp = this.mcp;
       this.setState('starting', 'The Cloud PC session was lost (404). Acquiring a new Cloud PC.');
+      // Gateway route: the lost connection is dead, so only its local resources are freed here. The lost session itself is ended from
+      // the new connection, before a new one starts (a lost connection may still hold a Cloud PC that is billed until it is evicted).
+      // The session API route keeps its order: the new Cloud PC first, then a best-effort Checkin.
+      if (this.route.kind === 'gateway') await lostMcp?.close?.();
       try {
-        await this.acquire();
+        await this.acquire(lost.sessionId);
       } catch (error) {
-        if (!this.stopping) this.setState('error', toBotdeskError(error, 'Re-acquiring a Cloud PC').message);
+        if (!this.stopping) this.setState('error', this.failure(error, 'Re-acquiring a Cloud PC').message);
         throw error;
       }
       // stop() ran meanwhile and has already released the new session.
       if (this.stopping) throw new W365Error('The Cloud PC was stopped.', { kind: 'session_lost', executed: 'no' });
-      this.edgeStarted = false;
+      this.resetEdge();
       for (const screen of this.screens.values()) {
         screen.snapshotId = undefined;
         screen.lastNavigated = undefined;
@@ -434,7 +609,7 @@ export class W365Computer implements Computer {
       this.startedAt = new Date().toISOString();
       this.setState('running', 'A new Cloud PC was acquired after the session was lost; the desktop was reset.');
       // Best effort: free the old session if the service still knows it.
-      await this.release(lost.sessionId);
+      if (this.route.kind !== 'gateway') await this.release(lost.sessionId);
     })().finally(() => {
       this.reacquiring = undefined;
     });
@@ -471,6 +646,8 @@ export class W365Computer implements Computer {
       throw new W365Error(`The Cloud PC does not offer the ${tool} tool.`, { kind: 'rejected', tool, executed: 'no' });
     }
     const idempotent = options.idempotent === true;
+    const browser = tool.startsWith('browser_');
+    if (browser) this.edgeFirstCallAt ??= Date.now();
     for (let attempt = 0; ; attempt++) {
       const mcp = this.requireMcp(tool);
       try {
@@ -478,6 +655,7 @@ export class W365Computer implements Computer {
         if (result.isError) throw toolFailure(tool, result);
         this.lastActivityAt = Date.now();
         this.reacquireStreak = 0;
+        if (browser) this.edgeReady = true;
         return result;
       } catch (thrown) {
         const error = thrown instanceof W365Error ? thrown : new W365Error('The call failed unexpectedly.', { kind: 'unavailable', tool, executed: 'maybe' });
@@ -487,6 +665,15 @@ export class W365Computer implements Computer {
           if (idempotent) continue;
           throw new W365Error(RESET_MESSAGE, { kind: 'session_reset', tool, executed: 'maybe' });
         }
+        // Before any Edge tool has answered there is no page and no ref to damage, so even a navigation is safe to repeat.
+        if (browser && !this.edgeReady && isEdgeStarting(error.message)) {
+          if (Date.now() - (this.edgeFirstCallAt ?? Date.now()) >= this.edgeWarmupMs) {
+            throw new W365Error(`Edge on the Cloud PC did not start in time: ${error.message}`, error.detail);
+          }
+          this.log('debug', 'The Edge automation is still starting; retrying', { tool });
+          await sleep(this.edgeWarmupPollMs);
+          continue;
+        }
         if (attempt < this.retry.attempts - 1 && isRetryable(error, idempotent)) {
           this.log('debug', 'Retrying a transient failure', { tool, kind: error.kind, attempt: attempt + 1 });
           await sleep(backoffMs(attempt, this.retry.baseDelayMs, this.retry.maxDelayMs));
@@ -495,6 +682,13 @@ export class W365Computer implements Computer {
         throw error;
       }
     }
+  }
+
+  /** A new or replaced session starts with a browser that has not been used. */
+  private resetEdge(): void {
+    this.edgeStarted = false;
+    this.edgeReady = false;
+    this.edgeFirstCallAt = undefined;
   }
 
   private edgeContext(screen: ScreenRuntime): EdgeContext {
@@ -579,7 +773,7 @@ export class W365Computer implements Computer {
     try {
       return await this.run(() => readLocation(this.edgeContext(screen)));
     } catch (error) {
-      throw toBotdeskError(error, 'Reading the page address');
+      throw this.failure(error, 'Reading the page address');
     }
   }
 
@@ -622,7 +816,7 @@ export class W365Computer implements Computer {
     try {
       return await this.run(() => this.captureFrame(screen));
     } catch (error) {
-      throw toBotdeskError(error, 'The screenshot');
+      throw this.failure(error, 'The screenshot');
     }
   }
 
@@ -739,8 +933,10 @@ export class W365Computer implements Computer {
         if (!Number.isFinite(action.scrollX) || !Number.isFinite(action.scrollY)) throw new ActionRejected('Scroll distances must be finite numbers.');
         const horizontal = notchSteps(pixelsToNotches(action.scrollX, this.pixelsPerNotch));
         const vertical = notchSteps(pixelsToNotches(action.scrollY, this.pixelsPerNotch));
-        const xParam = this.catalog.param('scroll', ['deltaX', 'scrollX']);
-        const yParam = this.catalog.param('scroll', ['deltaY', 'scrollY']);
+        // The gateway lists no schemas, so a listed name is only used when there is one. Live (2026-12-08): `scroll` takes `scrollX` and
+        // `scrollY` in notches; `deltaX` and `deltaY` are ignored without an error ("Scrolled (0,0)"), so they are the second choice.
+        const xParam = this.catalog.param('scroll', ['scrollX', 'deltaX']);
+        const yParam = this.catalog.param('scroll', ['scrollY', 'deltaY']);
         for (let i = 0; i < Math.max(horizontal.length, vertical.length); i++) {
           const args: Record<string, unknown> = { x, y };
           const dx = horizontal[i];
@@ -783,7 +979,7 @@ export class W365Computer implements Computer {
     try {
       return await this.run(() => takeSnapshot(this.edgeContext(screen), opts));
     } catch (error) {
-      throw toBotdeskError(error, 'The snapshot');
+      throw this.failure(error, 'The snapshot');
     }
   }
 
@@ -816,7 +1012,7 @@ export class W365Computer implements Computer {
     try {
       return await this.run(() => extractPage(this.edgeContext(screen), opts));
     } catch (error) {
-      throw toBotdeskError(error, 'The extraction');
+      throw this.failure(error, 'The extraction');
     }
   }
 
@@ -863,18 +1059,18 @@ export class W365Computer implements Computer {
       result = await this.run(() => this.callTool('execute_shell_command', args, { timeoutMs: timeoutMs + 15_000 }));
     } catch (error) {
       if (error instanceof W365Error && error.kind === 'rejected') throw new BotdeskError('policy_denied', `The Cloud PC refused the command: ${error.message}`, 403);
-      throw toBotdeskError(error, 'The command');
+      throw this.failure(error, 'The command');
     }
     const shell = parseShellResult(result);
     // A refused command comes back as a JSON result ("check success and exitCode"), not as an MCP error.
-    if (!shell.success && /allow[- ]?list|blocked (pattern|command)|command (is )?(not allowed|blocked)|not permitted/i.test(`${shell.stderr}\n${shell.stdout}`)) {
+    if (!shell.success && /allow[- ]?list|white[- ]?list|dangerous pattern|blocked (pattern|command)|command (is )?(not allowed|blocked)|not permitted/i.test(`${shell.stderr}\n${shell.stdout}`)) {
       throw new BotdeskError('policy_denied', `The Cloud PC refused the command: ${(shell.stderr || shell.stdout).trim().slice(0, 200)}`, 403);
     }
     return { stdout: shell.stdout, stderr: shell.stderr, exitCode: shell.exitCode, timedOut: shell.timedOut };
   }
 
   private async python(code: string): Promise<string> {
-    return parseShellResult(await this.callTool('execute_python_code', { code })).stdout;
+    return pythonOutput('execute_python_code', await this.callTool('execute_python_code', { code }));
   }
 
   async readFile(path: string): Promise<Uint8Array> {
@@ -896,7 +1092,7 @@ export class W365Computer implements Computer {
         return new Uint8Array(Buffer.concat(parts));
       });
     } catch (error) {
-      throw toBotdeskError(error, 'Reading the file');
+      throw this.failure(error, 'Reading the file');
     }
   }
 
@@ -911,7 +1107,7 @@ export class W365Computer implements Computer {
         }
       });
     } catch (error) {
-      throw toBotdeskError(error, 'Writing the file');
+      throw this.failure(error, 'Writing the file');
     }
   }
 
@@ -921,7 +1117,7 @@ export class W365Computer implements Computer {
     try {
       return (await this.run(async () => parseList(checked, await this.python(listScript(checked))))).slice(0, MAX_LIST_ENTRIES);
     } catch (error) {
-      throw toBotdeskError(error, 'Listing the directory');
+      throw this.failure(error, 'Listing the directory');
     }
   }
 }

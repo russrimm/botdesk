@@ -79,8 +79,41 @@ param w365PoolId string = ''
 @description('Windows 365 for Agents session API endpoint (W365_SESSION_API).')
 param w365SessionApi string = ''
 
-@description('Token scope the hub requests for the Windows 365 for Agents session API (W365_TOKEN_SCOPE). The audience is not published: use the value Microsoft gives you.')
+@description('Token scope the hub requests for Windows 365 for Agents (W365_TOKEN_SCOPE). Session API route: the audience is not published, so use the value Microsoft gives you. Gateway route: the audience and scope of mcp_W365ComputerUse in ToolingManifest.json; empty means the Windows 365 for Agents MCP scope da81128c-e5b5-4f9e-8d89-50d906f107c5/Tools.ListInvoke.All.')
 param w365TokenScope string = ''
+
+@allowed([
+  'session-api'
+  'gateway'
+])
+@description('How the hub reaches Windows 365 for Agents (W365_ROUTE). session-api: the partner session API. gateway: the Computer-Use MCP server on the Agent 365 Tooling Gateway, as an Entra agent user (needs the three agent settings below; docs/INFRA.md section 10 and scripts/w365-agent-setup.ps1 set them up).')
+param w365Route string = 'session-api'
+
+@description('Application (client) ID of the agent identity blueprint (W365_BLUEPRINT_ID). The hub managed identity must be a federated identity credential on the blueprint. Gateway route only.')
+param w365BlueprintId string = ''
+
+@description('Application (client) ID of the agent identity created from the blueprint (W365_AGENT_IDENTITY_ID). Gateway route only.')
+param w365AgentIdentityId string = ''
+
+@description('The agent user the hub signs in as, given as an object ID or user principal name (W365_AGENT_USER). It must be allowed to use the Cloud PC agent pool. Gateway route only.')
+param w365AgentUser string = ''
+
+@description('Server URL on the Agent 365 Tooling Gateway (W365_GATEWAY_URL). Empty derives it from the tenant ID. Gateway route only.')
+param w365GatewayUrl string = ''
+
+@minValue(1)
+@maxValue(50)
+@description('Computers the hub runs at the same time on the gateway route (W365_GATEWAY_MAX_COMPUTERS). They all sign in as one agent user, and it is unvalidated whether two sessions of one agent user stay separate, so the default is 1: raise it only after checking that in your tenant. Gateway route only.')
+param w365GatewayMaxComputers int = 1
+
+@allowed([
+  ''
+  'chromium'
+  'legacy'
+  'default'
+])
+@description('How the Cloud PC drives Edge on the gateway route (W365_BROWSER_MODE, the browserMode property of StartSession). Empty means chromium, with which the Edge tools answered about 30 seconds after a live session started (without the property their first calls failed for about three minutes). legacy asks for the other mode; default sends no property. Gateway route only.')
+param w365BrowserMode string = ''
 
 @allowed([
   'local'
@@ -463,6 +496,13 @@ module hub 'modules/hub-app.bicep' = {
     w365PoolId: w365PoolId
     w365SessionApi: w365SessionApi
     w365TokenScope: w365TokenScope
+    w365Route: w365Route
+    w365BlueprintId: w365BlueprintId
+    w365AgentIdentityId: w365AgentIdentityId
+    w365AgentUser: w365AgentUser
+    w365GatewayUrl: w365GatewayUrl
+    w365GatewayMaxComputers: w365GatewayMaxComputers
+    w365BrowserMode: w365BrowserMode
     mailProvider: mailProvider
     mailDomain: mailDomain
     graphMailbox: graphMailbox

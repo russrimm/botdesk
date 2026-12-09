@@ -3,7 +3,7 @@ import { Secret } from '@botdesk/shared';
 import type { ComputerEvent } from '@botdesk/shared';
 import { FakeW365Service } from './fake-server';
 import type { FakeW365Options } from './fake-server';
-import type { W365Options } from './types';
+import type { W365GatewayOptions, W365Options } from './types';
 import { W365Computer } from './w365-computer';
 
 export const TOKEN = 'fake-w365-bearer-token-0001';
@@ -21,14 +21,17 @@ export interface W365Harness {
   close(): Promise<void>;
 }
 
-export async function createW365Harness(options: { fake?: FakeW365Options; computer?: Partial<W365Options> } = {}): Promise<W365Harness> {
+export async function createW365Harness(
+  options: { route?: 'session-api' | 'gateway'; fake?: FakeW365Options; gateway?: Partial<W365GatewayOptions>; computer?: Partial<W365Options> } = {},
+): Promise<W365Harness> {
   const fake = await FakeW365Service.start({ token: TOKEN, users: { [FAKE_USER]: FAKE_PASSWORD }, ...options.fake });
   const logs: W365Harness['logs'] = [];
   const tokenCalls = { count: 0 };
+  const route: Partial<W365Options> =
+    options.route === 'gateway' ? { gateway: { url: fake.gatewayUrl, ...options.gateway } } : { sessionApiBase: fake.sessionApiBase, poolId: fake.poolId };
   const computer = new W365Computer({
     id: 'w365-test',
-    sessionApiBase: fake.sessionApiBase,
-    poolId: fake.poolId,
+    ...route,
     getToken: async () => {
       tokenCalls.count += 1;
       return TOKEN;
@@ -36,6 +39,7 @@ export async function createW365Harness(options: { fake?: FakeW365Options; compu
     retry: { attempts: 3, baseDelayMs: 1, maxDelayMs: 2 },
     settleMs: 0,
     deviceReadyPollMs: 5,
+    edgeWarmupPollMs: 1,
     frames: { defaultFps: 50, maxFps: 50 },
     logger: (level, message, meta) => {
       logs.push({ level, message, ...(meta ? { meta } : {}) });

@@ -6,7 +6,8 @@
  * SECURITY: the scripts are Hub-authored templates. Caller-controlled values (paths) are passed as base64-encoded JSON
  * that the script decodes: data, never code. File contents travel as base64 literals (the base64 alphabet contains no quote
  * or backslash). Relative paths resolve inside `~/botdesk` and may not contain `..`; absolute paths are used as given.
- * (unvalidated: Python availability and the sandbox's file access on the Cloud PC image)
+ * (unvalidated: the sandbox's file access on a Cloud PC image that has Python; the plain Windows 11 image has none, which the live
+ * gateway reported as "Python is not installed or could not be found on this system.")
  */
 import { BotdeskError } from '@botdesk/shared';
 import type { FileEntry } from '@botdesk/shared';

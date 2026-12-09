@@ -3,9 +3,10 @@ import { W365Error } from './errors';
 import { isRecord } from './util';
 
 /** Socket errors that prove the request never reached the service. */
-const NEVER_SENT = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ERR_TLS_CERT_ALTNAME_INVALID', 'CERT_HAS_EXPIRED', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'DEPTH_ZERO_SELF_SIGNED_CERT']);
+export const NEVER_SENT = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ERR_TLS_CERT_ALTNAME_INVALID', 'CERT_HAS_EXPIRED', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'DEPTH_ZERO_SELF_SIGNED_CERT']);
 
-function causeCode(error: unknown): string | undefined {
+/** The Node error code of a failed `fetch` (it sits on `cause`). */
+export function causeCode(error: unknown): string | undefined {
   if (!isRecord(error)) return undefined;
   if (typeof error['code'] === 'string') return error['code'];
   const cause = error['cause'];

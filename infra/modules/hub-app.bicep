@@ -57,6 +57,25 @@ param w365PoolId string = ''
 param w365SessionApi string = ''
 param w365TokenScope string = ''
 @allowed([
+  'session-api'
+  'gateway'
+])
+param w365Route string = 'session-api'
+param w365BlueprintId string = ''
+param w365AgentIdentityId string = ''
+param w365AgentUser string = ''
+param w365GatewayUrl string = ''
+@minValue(1)
+@maxValue(50)
+param w365GatewayMaxComputers int = 1
+@allowed([
+  ''
+  'chromium'
+  'legacy'
+  'default'
+])
+param w365BrowserMode string = ''
+@allowed([
   'local'
   'graph'
 ])
@@ -150,6 +169,14 @@ var env = concat(
   empty(w365PoolId) ? [] : [{ name: 'W365_POOL_ID', value: w365PoolId }],
   empty(w365SessionApi) ? [] : [{ name: 'W365_SESSION_API', value: w365SessionApi }],
   empty(w365TokenScope) ? [] : [{ name: 'W365_TOKEN_SCOPE', value: w365TokenScope }],
+  // The default route needs no setting, so existing deployments keep the same environment.
+  w365Route == 'gateway' ? [{ name: 'W365_ROUTE', value: w365Route }] : [],
+  empty(w365BlueprintId) ? [] : [{ name: 'W365_BLUEPRINT_ID', value: w365BlueprintId }],
+  empty(w365AgentIdentityId) ? [] : [{ name: 'W365_AGENT_IDENTITY_ID', value: w365AgentIdentityId }],
+  empty(w365AgentUser) ? [] : [{ name: 'W365_AGENT_USER', value: w365AgentUser }],
+  empty(w365GatewayUrl) ? [] : [{ name: 'W365_GATEWAY_URL', value: w365GatewayUrl }],
+  w365GatewayMaxComputers == 1 ? [] : [{ name: 'W365_GATEWAY_MAX_COMPUTERS', value: string(w365GatewayMaxComputers) }],
+  empty(w365BrowserMode) ? [] : [{ name: 'W365_BROWSER_MODE', value: w365BrowserMode }],
   empty(graphMailbox) ? [] : [{ name: 'GRAPH_MAILBOX', value: graphMailbox }],
   hasVapid
     ? [

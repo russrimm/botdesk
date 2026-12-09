@@ -53,8 +53,37 @@ const EnvSchema = z.object({
   PLAYWRIGHT_SECRET_STORE_ID: z.string().optional(),
   W365_POOL_ID: z.string().optional(),
   W365_SESSION_API: z.string().url().optional(),
-  /** Token scope the Windows 365 for Agents session API expects. Not published, so it has no default. */
+  /**
+   * Token scope for Windows 365 for Agents. Session API route: not published, so it has no default. `gateway` route: the audience and
+   * scope of `mcp_W365ComputerUse` in `ToolingManifest.json`; when unset it is the Windows 365 for Agents MCP scope
+   * (`GATEWAY_TOKEN_SCOPE` in computer-core).
+   */
   W365_TOKEN_SCOPE: z.string().optional(),
+  /**
+   * `session-api` (default): the partner session API (`POST /api/pools/{poolId}/sessions`). `gateway`: the Computer-Use MCP server
+   * on the Agent 365 Tooling Gateway, as an Entra agent user (needs `W365_BLUEPRINT_ID`, `W365_AGENT_IDENTITY_ID`, `W365_AGENT_USER`).
+   */
+  W365_ROUTE: z.enum(['session-api', 'gateway']).default('session-api'),
+  /** Server URL on the gateway. Default: derived from `AZURE_TENANT_ID` (`https://agent365.svc.cloud.microsoft/agents/tenants/{tenant}/servers/mcp_W365ComputerUse`). */
+  W365_GATEWAY_URL: z.string().url().optional(),
+  /** Application (client) id of the agent identity blueprint. */
+  W365_BLUEPRINT_ID: z.string().optional(),
+  /** Application (client) id of the agent identity created from the blueprint. */
+  W365_AGENT_IDENTITY_ID: z.string().optional(),
+  /** The agent user the hub signs in as: its object id or user principal name. It must be allowed to use the Cloud PC agent pool. */
+  W365_AGENT_USER: z.string().optional(),
+  /**
+   * Computers the hub runs at the same time on the gateway route. They all sign in as the one agent user, and it is unvalidated
+   * whether two sessions of one agent user stay separate (which Cloud PC a session gets, and whether `EndSession` can reach another
+   * user's), so the default is 1 and a second computer is refused. Raise it only after checking that on your tenant.
+   */
+  W365_GATEWAY_MAX_COMPUTERS: z.coerce.number().int().min(1).max(50).default(1),
+  /**
+   * How the Cloud PC drives Edge on the gateway route (`sessionProperties.browserMode` of `StartSession`). Unset: `chromium`, with
+   * which the Edge tools answered about 30 s after the session started in a live test (without the property their first calls
+   * failed for about three minutes). `legacy` asks for the other mode, `default` sends no property.
+   */
+  W365_BROWSER_MODE: z.enum(['chromium', 'legacy', 'default']).optional(),
   /** `local-linux-desktop` (WSL2): set up the distro on first start (slow), expose VNC/noVNC on loopback, run the browser headless, bridge port. */
   WSL_AUTO_SETUP: z.string().optional(),
   WSL_ENABLE_VNC: z.string().optional(),
@@ -102,7 +131,20 @@ export interface HubConfig {
   azure: { clientId?: string; tenantId?: string; subscriptionId?: string; resourceGroup?: string; hubObjectId?: string };
   sessionPoolEndpoint?: string;
   playwright: { workspaceId?: string; region?: string; secretStoreId?: string };
-  w365: { poolId?: string; sessionApi?: string; tokenScope?: string };
+  w365: {
+    route: 'session-api' | 'gateway';
+    poolId?: string;
+    sessionApi?: string;
+    tokenScope?: string;
+    gatewayUrl?: string;
+    blueprintId?: string;
+    agentIdentityId?: string;
+    agentUser?: string;
+    /** Computers the hub runs at once on the gateway route (they share one agent user). */
+    gatewayMaxComputers: number;
+    /** How the Cloud PC drives Edge on the gateway route; unset means the computer's default (`chromium`). */
+    browserMode?: 'chromium' | 'legacy' | 'default';
+  };
   /** The `local-linux-desktop` backend (a dedicated WSL2 distro). */
   wsl: { autoSetup: boolean; enableVnc: boolean; headlessBrowser: boolean; port?: number };
   mail: { provider: 'local' | 'graph'; domain: string };
@@ -204,7 +246,18 @@ export function loadConfig(
       region: e.PLAYWRIGHT_REGION,
       secretStoreId: e.PLAYWRIGHT_SECRET_STORE_ID,
     },
-    w365: { poolId: e.W365_POOL_ID, sessionApi: e.W365_SESSION_API, tokenScope: e.W365_TOKEN_SCOPE },
+    w365: {
+      route: e.W365_ROUTE,
+      poolId: e.W365_POOL_ID,
+      sessionApi: e.W365_SESSION_API,
+      tokenScope: e.W365_TOKEN_SCOPE,
+      gatewayUrl: e.W365_GATEWAY_URL,
+      blueprintId: e.W365_BLUEPRINT_ID,
+      agentIdentityId: e.W365_AGENT_IDENTITY_ID,
+      agentUser: e.W365_AGENT_USER,
+      gatewayMaxComputers: e.W365_GATEWAY_MAX_COMPUTERS,
+      browserMode: e.W365_BROWSER_MODE,
+    },
     wsl: {
       autoSetup: isTrue(e.WSL_AUTO_SETUP),
       enableVnc: isTrue(e.WSL_ENABLE_VNC),

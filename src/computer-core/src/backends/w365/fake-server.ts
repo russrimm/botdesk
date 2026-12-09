@@ -18,6 +18,8 @@ import type { FakeElement, FakePageSpec } from '../foundry-browser/fake-pages';
 import { defaultPages } from '../foundry-browser/fake-pages';
 import { FakeCloudPc, UnknownToolError } from './fake-desktop';
 import type { FakePythonOptions, ToolOutput, ToolStyle } from './fake-desktop';
+import { FakeGateway, toMcpResult } from './fake-gateway';
+import type { FakeGatewayOptions } from './fake-gateway';
 
 export interface FakeW365Options {
   /** Accepted bearer token. */
@@ -34,6 +36,10 @@ export interface FakeW365Options {
   shellRefusal?: 'error' | 'result';
   /** Run the Hub's Python file scripts with a real interpreter instead of the in-memory interpretation. */
   python?: FakePythonOptions;
+  /** The first Edge tool calls of each Cloud PC fail as on the live gateway while the browser automation starts (default 0). */
+  edgeStartupFailures?: number;
+  /** `execute_python_code` answers like the live Windows 11 image without Python (default false). */
+  pythonMissing?: boolean;
   maxSnapshotNodes?: number;
   /** `sse`: every MCP answer is a single server-sent event. */
   mcpFormat?: 'json' | 'sse';
@@ -42,6 +48,8 @@ export interface FakeW365Options {
   /** Provisioning status in the Checkout response. */
   status?: string;
   screenshare?: boolean;
+  /** The Agent 365 Tooling Gateway route (`fake.gateway`, `fake.gatewayUrl`). */
+  gateway?: FakeGatewayOptions;
 }
 
 export interface RecordedHttp {
@@ -122,6 +130,9 @@ export class FakeW365Service {
   /** Most tool calls that were being served at the same moment. The desktop has one seat, so tests expect 1. */
   maxInFlight = 0;
 
+  /** The Agent 365 Tooling Gateway in front of the same Cloud PCs. */
+  readonly gateway: FakeGateway;
+
   private readonly byKey = new Map<string, FakeSession>();
   private readonly byComputer = new Map<string, FakeSession>();
   private readonly pages = new Map<string, FakePageSpec>();
@@ -140,6 +151,15 @@ export class FakeW365Service {
     readonly origin: string,
   ) {
     for (const [url, spec] of Object.entries(defaultPages())) this.pages.set(url, spec);
+    this.gateway = new FakeGateway(
+      {
+        origin,
+        token: () => this.token,
+        newSession: () => this.allocate(randomUUID()),
+        messages: this.messages,
+      },
+      options.gateway,
+    );
   }
 
   static async start(options: FakeW365Options = {}): Promise<FakeW365Service> {
@@ -165,6 +185,11 @@ export class FakeW365Service {
   /** Base URL for `W365Options.sessionApiBase`. */
   get sessionApiBase(): string {
     return this.origin;
+  }
+
+  /** URL for `W365Options.gateway.url`. */
+  get gatewayUrl(): string {
+    return this.gateway.url;
   }
 
   async close(): Promise<void> {
@@ -282,6 +307,7 @@ export class FakeW365Service {
       if (checkout && method === 'POST') return await this.handleCheckout(req, res, decodeURIComponent(checkout[1] ?? ''), headers, url);
       if (checkin && method === 'DELETE') return this.handleCheckin(res, decodeURIComponent(checkin[1] ?? ''), headers, url);
       if (mcp && method === 'POST') return await this.handleMcp(req, res, decodeURIComponent(mcp[1] ?? ''), headers, url);
+      if (await this.gateway.handle(req, res, url, headers)) return;
       this.send(res, 404);
     } catch {
       if (!res.headersSent) this.send(res, 500);
@@ -312,6 +338,21 @@ export class FakeW365Service {
     });
   }
 
+  private makePc(computerId: string): FakeCloudPc {
+    return new FakeCloudPc(computerId, {
+      style: this.options.style ?? 'learn',
+      screen: this.options.screen ?? { width: 1280, height: 800 },
+      users: this.options.users ?? { alice: 'fake-pw-1' },
+      pages: this.pages,
+      maxSnapshotNodes: this.options.maxSnapshotNodes ?? 500,
+      shellRefusal: this.options.shellRefusal ?? 'error',
+      python: this.options.python,
+      disabledTools: new Set(this.options.disabledTools ?? []),
+      edgeStartupFailures: this.options.edgeStartupFailures ?? 0,
+      pythonMissing: this.options.pythonMissing ?? false,
+    });
+  }
+
   private allocate(key: string): FakeSession {
     this.counter += 1;
     const computerId = `cpc-${this.counter}`;
@@ -319,16 +360,7 @@ export class FakeW365Service {
       id: randomUUID(),
       key,
       computerId,
-      pc: new FakeCloudPc(computerId, {
-        style: this.options.style ?? 'learn',
-        screen: this.options.screen ?? { width: 1280, height: 800 },
-        users: this.options.users ?? { alice: 'fake-pw-1' },
-        pages: this.pages,
-        maxSnapshotNodes: this.options.maxSnapshotNodes ?? 500,
-        shellRefusal: this.options.shellRefusal ?? 'error',
-        python: this.options.python,
-        disabledTools: new Set(this.options.disabledTools ?? []),
-      }),
+      pc: this.makePc(computerId),
       released: false,
       evicted: false,
       handshake: 0,
@@ -442,12 +474,4 @@ export class FakeW365Service {
         return this.reply(res, id, { error: { code: -32601, message: `Method not found: ${body.method ?? ''}` } });
     }
   }
-}
-
-function toMcpResult(output: ToolOutput): { content: Record<string, unknown>[]; isError?: boolean } {
-  const content: Record<string, unknown>[] = [];
-  if (output.json !== undefined) content.push({ type: 'text', text: JSON.stringify(output.json) });
-  else if (output.text !== undefined) content.push({ type: 'text', text: output.text });
-  if (output.image) content.push({ type: 'image', data: Buffer.from(output.image.data).toString('base64'), mimeType: output.image.mimeType });
-  return { content, ...(output.isError ? { isError: true } : {}) };
 }

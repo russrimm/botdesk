@@ -24,17 +24,49 @@ export type BackendLogLevel = 'debug' | 'info' | 'warn' | 'error';
 /** Receives diagnostics. Messages and metadata never contain tokens, typed text or secret values. */
 export type BackendLogger = (level: BackendLogLevel, message: string, meta?: Record<string, unknown>) => void;
 
+export interface W365GatewayOptions {
+  /**
+   * URL of the Computer-Use MCP server on the Agent 365 Tooling Gateway:
+   * `https://agent365.svc.cloud.microsoft/agents/tenants/{tenantId}/servers/mcp_W365ComputerUse` (see `gatewayUrlFor`).
+   * Must be https unless it points at loopback, because bearer tokens are sent to it.
+   */
+  url: string;
+  /** Client-side deadline for `StartSession` (the service may take about 30 s to assign a device). Default 45 s. */
+  startTimeoutMs?: number;
+  /**
+   * How the Cloud PC drives Edge (`sessionProperties.browserMode` of `StartSession`). Default `chromium`: live (2026-12-08) the Edge
+   * tools answered about 30 s after the session started, while a session started without the property failed its first Edge calls
+   * for about three minutes. `default` sends no property and leaves the choice to the service; `legacy` asks for the other mode.
+   */
+  browserMode?: 'chromium' | 'legacy' | 'default';
+  /**
+   * Called with a token the gateway refused (HTTP 401 or 403) before the request is repeated once with a fresh token from `getToken`.
+   * Wire it to the token provider's cache (`agentUserTokens(...).invalidate`), so a grant fixed after the token was issued takes
+   * effect at once instead of when the token expires.
+   */
+  invalidateToken?: (rejected: string) => void;
+}
+
 export interface W365Options {
   /** Computer id (stable per user). */
   id: string;
   /**
    * Base URL of the Windows 365 for Agents session API (`W365_SESSION_API`), for example the regional host of the pool's
    * `poolUrl` (Microsoft Graph beta `cloudPcAgentPool.poolUrl`). Checkout is `POST {base}/api/pools/{poolId}/sessions`.
-   * Must be https unless it points at loopback. (unvalidated: whether `poolUrl` is this base or includes a path)
+   * Must be https unless it points at loopback. Required unless `gateway` is set. (unvalidated: whether `poolUrl` is this
+   * base or includes a path)
    */
-  sessionApiBase: string;
-  /** The Cloud PC agent pool id (`W365_POOL_ID`). */
-  poolId: string;
+  sessionApiBase?: string;
+  /** The Cloud PC agent pool id (`W365_POOL_ID`). Required unless `gateway` is set (the gateway draws the Cloud PC from the pools the agent user may use). */
+  poolId?: string;
+  /**
+   * The Agent 365 Tooling Gateway route: the Computer-Use MCP server `mcp_W365ComputerUse` is called through the gateway, and the
+   * session is started and ended with its `StartSession` / `EndSession` tools instead of the partner session API. When set,
+   * `sessionApiBase`, `poolId`, `sessionKind`, `headers` and `endpointOverrides` are not used, and `getToken` must return a token
+   * for the gateway (see `agentUserTokens`). There is no screen-share URL on this route, so human take-over is not offered.
+   * See `docs/BACKENDS-MICROSOFT.md`. (unvalidated)
+   */
+  gateway?: W365GatewayOptions;
   /**
    * Returns a bearer token for the session API and the per-session MCP endpoint (called before every request, so cache and
    * refresh inside it). Documented audiences: the agent-user token is issued for the Computer-Use MCP server
@@ -78,6 +110,14 @@ export interface W365Options {
   /** After checkout the device may not be ready (HTTP 503): keep retrying this long. Default 30 s. */
   deviceReadyTimeoutMs?: number;
   deviceReadyPollMs?: number;
+  /**
+   * Right after a session starts the Edge tools fail while the browser automation comes up (live: for about three minutes, as "Invalid
+   * JSON response from remote MCP server", an empty answer after 30 s, or a 500): the first Edge call is retried for this long.
+   * Default 4 minutes.
+   */
+  edgeWarmupMs?: number;
+  /** Pause between those retries. Default 3 s. */
+  edgeWarmupPollMs?: number;
   /** Backoff for transient errors. Defaults: 3 attempts, 500 ms base, 5 s cap. */
   retry?: { attempts?: number; baseDelayMs?: number; maxDelayMs?: number };
   /** Live view polling: default 1 fps, capped at 2 fps. */
@@ -165,4 +205,6 @@ export interface McpPostClient {
   initialize(): Promise<void>;
   listTools(): Promise<McpToolInfo[]>;
   callTool(name: string, args: Record<string, unknown>, options?: { timeoutMs?: number }): Promise<ToolResult>;
+  /** Ends the MCP connection. Only clients that hold one (the gateway route) implement it; it never throws. */
+  close?(): Promise<void>;
 }
