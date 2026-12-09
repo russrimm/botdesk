@@ -144,6 +144,8 @@ describe('VaultPage write-only behavior', () => {
   it('requires the essentials for a new login and sends nothing until they are filled', async () => {
     const user = userEvent.setup();
     const view = setup([], { [CREATE]: () => ({ item: vaultLogin() }) });
+    // The header button gives way to the empty-state box once the list loads, so wait for that first.
+    await screen.findByText('Your vault is empty');
     await user.click(await screen.findByRole('button', { name: 'Add item' }));
     const dialog = screen.getByRole('dialog', { name: 'Add to vault' });
     await user.click(within(dialog).getByRole('button', { name: 'Save' }));
@@ -173,6 +175,7 @@ describe('VaultPage write-only behavior', () => {
   it('saves a secret value once, with a masked input', async () => {
     const user = userEvent.setup();
     const view = setup([], { [CREATE]: () => ({ item: secretItem }) });
+    await screen.findByText('Your vault is empty');
     await user.click(await screen.findByRole('button', { name: 'Add item' }));
     const dialog = screen.getByRole('dialog');
     await user.click(within(dialog).getByRole('radio', { name: 'Secret' }));

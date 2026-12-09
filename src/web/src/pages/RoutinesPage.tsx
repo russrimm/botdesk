@@ -217,24 +217,27 @@ export function RoutinesPage() {
   const [editing, setEditing] = useState<Routine | 'new' | null>(null);
   const [deleting, setDeleting] = useState<Routine | null>(null);
   const list = useMemo(() => Object.values(routines).sort((a, b) => a.name.localeCompare(b.name)), [routines]);
+  // The empty-state box carries the create button, so the header copy hides while the box shows.
+  const isEmpty = session === 'ready' && list.length === 0;
+  const newRoutine = (
+    <Button variant="primary" icon="plus" onClick={() => setEditing('new')}>
+      New routine
+    </Button>
+  );
 
   return (
     <Page
       title="Routines"
       lede={`Work that runs on its own: on a schedule, from a webhook, an email, a watched page or an app event. Each Bot can have up to ${LIMITS.routines.perBot} routines, and schedules run at most every ${LIMITS.routines.minScheduleMinutes} minutes.`}
-      actions={
-        <Button variant="primary" icon="plus" onClick={() => setEditing('new')}>
-          New routine
-        </Button>
-      }
+      actions={isEmpty ? undefined : newRoutine}
     >
       <p className="callout callout--accent" style={{ marginBottom: 20 }}>
         <Icon name="shield" size={18} />
         <span>Routines run in the background. Email they write is saved as a draft, and approval requests expire after {LIMITS.autoReview.backgroundApprovalTtlMs / 60_000} minutes.</span>
       </p>
       {session === 'loading' ? <SkeletonRows count={3} label="Loading routines" /> : null}
-      {session === 'ready' && list.length === 0 ? (
-        <EmptyState icon="repeat" title="No routines yet" action={<Button variant="primary" icon="plus" onClick={() => setEditing('new')}>New routine</Button>}>
+      {isEmpty ? (
+        <EmptyState icon="repeat" title="No routines yet" action={newRoutine}>
           Ask a Bot to do something every morning, or when an email arrives, and it will keep doing it.
         </EmptyState>
       ) : null}
