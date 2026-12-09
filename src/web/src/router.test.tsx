@@ -23,6 +23,11 @@ describe('parseRoute', () => {
     expect(parseRoute('#/vault?tab=logins')).toEqual({ name: 'vault' });
   });
 
+  it('opens a section of the Settings page', () => {
+    expect(parseRoute('#/settings/computer')).toEqual({ name: 'settings', section: 'computer' });
+    expect(parseRoute('#/settings/elsewhere')).toEqual({ name: 'notfound' });
+  });
+
   it('treats everything else as not found', () => {
     for (const hash of ['#/nope', '#/bots', '#/vault/extra', '#/computer/1']) {
       expect(parseRoute(hash), hash).toEqual({ name: 'notfound' });
@@ -37,8 +42,10 @@ describe('parseRoute', () => {
       { name: 'memory', botId: 'bot_1' },
       { name: 'teach' },
       { name: 'settings' },
+      { name: 'settings', section: 'computer' },
     ];
     for (const route of routes) expect(parseRoute(`#${routePath(route)}`)).toEqual(route.name === 'teach' ? { name: 'teach', botId: undefined } : route);
+    expect(routePath({ name: 'settings', section: 'computer' })).toBe('/settings/computer');
     expect(botPath('x y')).toBe('/bots/x%20y');
     expect(groupPath('g')).toBe('/groups/g');
   });

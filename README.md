@@ -53,7 +53,7 @@ One `Computer` interface, six backends. Set `COMPUTER_BACKEND` (or switch in the
 | `foundry-browser` | Playwright Workspaces remote MCP (the managed browser behind Foundry browser automation) | no | ephemeral | in-process fakes only |
 | `w365-agents` | Windows 365 for Agents Cloud PC (tenant enablement needed) | yes (Windows) | reset on release | in-process fakes only |
 
-Setup, environment variables and caveats for each are in [`docs/COMPUTER-SERVER.md`](docs/COMPUTER-SERVER.md) (Linux desktop, sandboxes, sessions) and [`docs/BACKENDS-MICROSOFT.md`](docs/BACKENDS-MICROSOFT.md) (Playwright Workspaces, Windows 365). A backend that is not configured says exactly which settings are missing.
+Setup, environment variables and caveats for each are in [`docs/COMPUTER-SERVER.md`](docs/COMPUTER-SERVER.md) (Linux desktop, sandboxes, sessions) and [`docs/BACKENDS-MICROSOFT.md`](docs/BACKENDS-MICROSOFT.md) (Playwright Workspaces, Windows 365). A backend that is not configured says exactly which settings are missing: the Settings page greys it out with that list, and a saved choice that this hub cannot run falls back to `COMPUTER_BACKEND`.
 
 The dedicated Linux desktop on Windows:
 

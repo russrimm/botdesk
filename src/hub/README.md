@@ -72,7 +72,7 @@ All settings come from the environment (`src/config.ts` validates them; empty va
 | `LOG_LEVEL` | `info` | pino level. Secrets are never logged; test mode is silent. |
 | `MODEL_MODE` | `foundry` if `FOUNDRY_ENDPOINT` is set, else `scripted` | `foundry` or `scripted`. |
 | `FOUNDRY_ENDPOINT`, `FOUNDRY_DEPLOYMENT` | – , `gpt-6-luna` | Responses API endpoint and deployment (Entra auth via `DefaultAzureCredential`). |
-| `COMPUTER_BACKEND` | `local-chromium` | `local-chromium`, `local-linux-desktop`, `aca-sandbox`, `aca-session`, `foundry-browser`, `w365-agents` or `mock`. A backend that is not configured answers `computer_unavailable` and names the missing settings. |
+| `COMPUTER_BACKEND` | `local-chromium` | `local-chromium`, `local-linux-desktop`, `aca-sandbox`, `aca-session`, `foundry-browser`, `w365-agents` or `mock`. A backend that is not configured answers `computer_unavailable` and names the missing settings. This is also the default new users start with, and what a saved default that this hub cannot run falls back to. |
 | `COMPUTER_HEADLESS` | `true` | `false` opens a visible browser (local-chromium). |
 | `COMPUTER_LAUNCH_ARGS` | – | Extra Chromium switches: JSON array of strings, or `;`-separated. |
 | `COMPUTER_ALLOW_PRIVATE_HOSTS` | – | Hosts exempt from the private-range block, e.g. `127.0.0.1,*.test,localhost`. Also applied to the hub's own `web_fetch`. Demos only (a warning is logged in `entra` mode). |
@@ -98,7 +98,7 @@ Data directory layout: `botdesk.db` (sqlite store), `keys/` (local key), `comput
 
 | Area | Files |
 |---|---|
-| REST | `src/routes/*.ts`: `core` (me, settings, health), `bots`, `conversations` (messages, groups), `approvals`, `interactions` (secure forms, take-overs), `computer`, `vault`, `misc` (skills, notifications, audit). Zod bodies, errors `{error:{code,message}}`, ids of other users answer `404`. |
+| REST | `src/routes/*.ts`: `core` (me, settings, health), `bots`, `conversations` (messages, groups), `approvals`, `interactions` (secure forms, take-overs), `computer` (lifecycle, network policy, backend, and `GET /api/computer/backends`: which backends this hub can run), `vault`, `misc` (skills, notifications, audit). Zod bodies, errors `{error:{code,message}}`, ids of other users answer `404`. |
 | Plugins | `files.ts` (`GET /files/:id`), `screen-socket.ts` (`/ws/screens/:screenId`), `dev.ts` (`/api/dev/model-script`). `server.ts` adds `/ws` (events) and the static app. |
 | Services | `src/services/*`, registered under `SERVICE_KEYS` by `wiring.ts#registerCoreServices` (typed access: `core(hub)` from `services/registry.ts`). |
 | Agent ports | `src/ports/index.ts#buildAgentPorts(hub, userId)`: every port is bound to the user and refuses a `RunContext` of another user. |

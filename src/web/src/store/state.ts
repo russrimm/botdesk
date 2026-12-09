@@ -1,6 +1,7 @@
 import type {
   AppNotification,
   Approval,
+  BackendsResponse,
   Bot,
   ComputerRecord,
   Connector,
@@ -90,6 +91,8 @@ export interface AppState {
   connection: SocketStatus;
   me: { user: User; settings: UserSettings; mail: MailAddress | null } | null;
   health: HealthResponse | null;
+  /** Which computer backends the hub can run (null until loaded or when the hub predates the endpoint). */
+  backends: BackendsResponse | null;
   bots: Record<Id, Bot>;
   groups: Record<Id, Group>;
   conversations: Record<string, ConversationState>;
@@ -125,6 +128,7 @@ export function createInitialState(overrides: { lastRead?: Record<string, string
     connection: 'closed',
     me: null,
     health: null,
+    backends: null,
     bots: {},
     groups: {},
     conversations: {},

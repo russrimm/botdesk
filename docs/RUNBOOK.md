@@ -42,7 +42,7 @@ From the UI (Computer panel) or the API:
 | Rebuild it from its last saved data | Recover (also in the Computer panel when it needs attention) | `POST /api/computer/recover` |
 | Fresh browser profile (sign-ins are dropped; files stay) | Reset | `POST /api/computer/reset` |
 | Restrict where it can browse | Network policy | `PUT /api/computer/network-policy` |
-| Switch backend | Default backend | `PUT /api/computer/backend` |
+| Switch backend (backends this hub cannot run are greyed out; `GET /api/computer/backends` lists what each needs) | Default backend | `PUT /api/computer/backend` |
 
 POST calls need `Content-Type: application/json` (send `{}` when there is no body).
 
@@ -52,7 +52,7 @@ The WSL2 desktop has its own scripts: `scripts\wsl-status.ps1`, `wsl-start.ps1 [
 
 | Symptom | Cause and fix |
 |---|---|
-| `computer_unavailable: The <backend> backend is not configured: set A, B` | The message names the missing settings. See the backend's table in `src/hub/README.md` |
+| `computer_unavailable: The <backend> backend is not configured: set A, B` | The message names the missing settings. See the backend's table in `src/hub/README.md`, set them and restart the hub (it reads them at start). Settings greys such a backend out and refuses to save it, and a default saved earlier falls back to `COMPUTER_BACKEND`, so you only meet this message when `COMPUTER_BACKEND` itself is not configured |
 | `The aca-sandbox backend is not wired in this build` | The registry has no factory for it. All six backends are registered in a normal build; this appears only in custom builds |
 | Local browser does not start: "Executable doesn't exist" | `npm exec -w @botdesk/computer-core -- playwright install chromium` |
 | `local-linux-desktop` says the distro or bundle is missing | Run `scripts\wsl-setup.ps1`, then `npm run build:computer`. Check `scripts\wsl-status.ps1` |

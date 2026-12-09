@@ -1,9 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { noopLogger, type RunContext } from '@botdesk/agent';
-import { BotdeskError, Secret, type ComputerSnapshot, type Frame, type OpenScreenOptions, type ServerEvent } from '@botdesk/shared';
+import {
+  BotdeskError,
+  Secret,
+  type BackendsResponse,
+  type ComputerRecord,
+  type ComputerSnapshot,
+  type Frame,
+  type OpenScreenOptions,
+  type ServerEvent,
+} from '@botdesk/shared';
 import { FakeComputer } from '@botdesk/computer-core/testing';
 import { BackendRegistry, registerBackendFactory } from './factory';
-import { ComputerManager } from './manager';
+import { COMPUTERS_COLLECTION, ComputerManager } from './manager';
 import { createTestHub, waitFor, type TestHub } from '../../test-harness';
 
 interface TestRun extends RunContext {
@@ -356,6 +365,83 @@ describe('the per-user computer manager', () => {
       expect((await unconfigured.api('POST', '/api/computer/start')).status).toBe(503);
       const snapshot = (await unconfigured.api<ComputerSnapshot>('GET', '/api/computer')).json;
       expect(snapshot.computer.state).toBe('error');
+    } finally {
+      await unconfigured.close();
+    }
+  });
+
+  it('reports which backends this hub can run, naming missing settings and never their values', async () => {
+    const { default: hubDefault, backends } = (await th.api<BackendsResponse>('GET', '/api/computer/backends')).json;
+    const status = (kind: string) => backends.find((b) => b.kind === kind);
+    expect(hubDefault).toBe('mock');
+    expect(backends.map((b) => b.kind)).toEqual(['local-chromium', 'local-linux-desktop', 'aca-sandbox', 'aca-session', 'foundry-browser', 'w365-agents', 'mock']);
+    expect(status('mock')).toEqual({ kind: 'mock', available: true });
+    expect(status('local-chromium')).toEqual({ kind: 'local-chromium', available: true });
+    expect(status('local-linux-desktop')?.available).toBe(process.platform === 'win32');
+    expect(status('aca-session')).toEqual({ kind: 'aca-session', available: false, missing: ['SESSION_POOL_ENDPOINT'] });
+    expect(status('w365-agents')).toEqual({ kind: 'w365-agents', available: false, missing: ['W365_POOL_ID', 'W365_SESSION_API', 'W365_TOKEN_SCOPE'] });
+
+    const configured = await createTestHub({ env: { SESSION_POOL_ENDPOINT: 'https://pool.example.test/not-for-clients' } });
+    try {
+      const res = await configured.api<BackendsResponse>('GET', '/api/computer/backends');
+      expect(res.json.backends.find((b) => b.kind === 'aca-session')).toEqual({ kind: 'aca-session', available: true });
+      expect(res.json.backends.find((b) => b.kind === 'w365-agents')?.available).toBe(false);
+      expect(JSON.stringify(res.json)).not.toContain('not-for-clients');
+    } finally {
+      await configured.close();
+    }
+  });
+
+  it('refuses a backend this hub cannot run, and saves nothing', async () => {
+    const message = 'The w365-agents backend is not configured: set W365_POOL_ID, W365_SESSION_API, W365_TOKEN_SCOPE.';
+    const put = await th.api('PUT', '/api/computer/backend', { backend: 'w365-agents' });
+    expect(put.status).toBe(503);
+    expect(put.json.error).toEqual({ code: 'computer_unavailable', message });
+    // Through the settings it is refused before anything of the patch is saved.
+    const patch = await th.api('PATCH', '/api/settings', { defaultBackend: 'w365-agents', autoReview: false });
+    expect(patch.status).toBe(503);
+    expect(patch.json.error).toEqual({ code: 'computer_unavailable', message });
+
+    const settings = (await th.api('GET', '/api/me')).json.settings;
+    expect(settings).toMatchObject({ defaultBackend: 'mock', autoReview: true });
+    expect((await th.api<ComputerSnapshot>('GET', '/api/computer')).json.computer).toMatchObject({ backend: 'mock', state: 'stopped' });
+  });
+
+  it('uses the hub default while the saved default cannot run, and lets the user save it as their default', async () => {
+    // A default saved before this hub lost its settings (or on another hub): the API no longer accepts one.
+    await th.hub.users.updateSettings(userId, { defaultBackend: 'w365-agents' });
+    const idle = (await th.api<ComputerSnapshot>('GET', '/api/computer')).json.computer;
+    expect(idle).toMatchObject({ backend: 'mock', state: 'stopped' });
+    expect(idle.detail).toBeUndefined();
+    expect((await th.api('GET', '/api/me')).json.settings.defaultBackend).toBe('w365-agents');
+
+    // The Bots are not stuck: the computer starts on the hub default.
+    const lease = await th.s.computers.acquireScreen(run(ada));
+    expect((await th.api<ComputerSnapshot>('GET', '/api/computer')).json.computer).toMatchObject({ backend: 'mock', state: 'running' });
+    await lease.release();
+
+    // Saving the backend it already uses replaces the saved default and leaves the running computer alone.
+    const starts = th.fake.callsTo('start').length;
+    const saved = await th.api<ComputerSnapshot>('PUT', '/api/computer/backend', { backend: 'mock' });
+    expect(saved.json.computer).toMatchObject({ backend: 'mock', state: 'running' });
+    expect((await th.api('GET', '/api/me')).json.settings.defaultBackend).toBe('mock');
+    expect(th.fake.callsTo('start')).toHaveLength(starts);
+  });
+
+  it('does not show what a previous process reported about the computer', async () => {
+    const unconfigured = await createTestHub({ env: { COMPUTER_BACKEND: 'w365-agents' } });
+    try {
+      const bot = await unconfigured.createBot('Ada');
+      const id = (await unconfigured.user()).id;
+      await expect(unconfigured.s.computers.acquireScreen(run(bot.id, { userId: id }))).rejects.toMatchObject({ code: 'computer_unavailable' });
+      await waitFor(async () => (await unconfigured.hub.store.list<ComputerRecord>(COMPUTERS_COLLECTION, {})).some((r) => r.state === 'error' && r.detail), 2000, 'the stored error');
+
+      // A new process loads the stored record: nothing runs there, and the old error is not its news.
+      const restarted = new ComputerManager(unconfigured.hub, unconfigured.s.bots);
+      const { computer } = await restarted.snapshot(id);
+      expect(computer.state).toBe('stopped');
+      expect(computer.detail).toBeUndefined();
+      await restarted.close();
     } finally {
       await unconfigured.close();
     }

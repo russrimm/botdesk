@@ -16,7 +16,7 @@ export type Route =
   | { name: 'memory'; botId?: string }
   | { name: 'groups' }
   | { name: 'notifications' }
-  | { name: 'settings' }
+  | { name: 'settings'; section?: 'computer' }
   | { name: 'audit' }
   | { name: 'teach'; botId?: string }
   | { name: 'notfound' };
@@ -49,6 +49,8 @@ export function parseRoute(hash: string): Route {
   if (first === 'groups' && second) return { name: 'group', groupId: second };
   if (first === 'memory') return { name: 'memory', botId: second };
   if (first === 'teach') return { name: 'teach', botId: second };
+  // `#/settings/computer` opens the Settings page scrolled to its Computer section.
+  if (first === 'settings' && second === 'computer' && parts.length === 2) return { name: 'settings', section: 'computer' };
   const simple = SIMPLE.find((name) => name === first);
   if (simple && parts.length === 1) return { name: simple } as Route;
   return { name: 'notfound' };
@@ -65,6 +67,8 @@ export function routePath(route: Route): string {
     case 'memory':
     case 'teach':
       return route.botId ? `/${route.name}/${encodeURIComponent(route.botId)}` : `/${route.name}`;
+    case 'settings':
+      return route.section ? `/settings/${route.section}` : '/settings';
     case 'notfound':
       return '/';
     default:

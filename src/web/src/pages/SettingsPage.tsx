@@ -1,14 +1,14 @@
-import { useMemo, useState, type ReactNode } from 'react';
-import type { BackendKind, LocalExecutionPolicy, NetworkPolicy, NetworkPolicyMode } from '@botdesk/shared';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import type { BackendKind, BackendStatus, LocalExecutionPolicy, NetworkPolicy, NetworkPolicyMode } from '@botdesk/shared';
 import { friendlyError } from '../api/client';
 import { PushCard } from '../components/shell/PushCard';
 import { gap } from '../lib/cx';
-import { BACKEND_INFO } from '../lib/describe';
+import { BACKEND_INFO, backendNeeds, backendOptionLabel } from '../lib/describe';
 import { applyTheme } from '../lib/theme';
 import { formatDateTime } from '../lib/time';
 import { usePageTitle } from '../lib/usePageTitle';
 import { useInstallPrompt } from '../pwa/install';
-import { Link } from '../router';
+import { Link, useRoute } from '../router';
 import { useActions, useSelector } from '../store/context';
 import type { ThemePref } from '../store/state';
 import { Button, Chip, Field, IconButton, SelectInput, Switch, TextArea, TextInput } from '../ui/controls';
@@ -146,12 +146,13 @@ type ComputerAction = 'stop' | 'recover' | 'reset' | 'backend';
 
 function ComputerControls() {
   const computer = useSelector((s) => s.computer);
-  const defaultBackend = useSelector((s) => s.me?.settings.defaultBackend ?? 'mock');
+  // The saved default. `updateSettings` applies a change right away and puts the old value back if the hub refuses it.
+  const backend = useSelector((s) => s.me?.settings.defaultBackend ?? 'mock');
+  const backends = useSelector((s) => s.backends);
   const actions = useActions();
   const toast = useToast();
   const [busy, setBusy] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<ComputerAction | null>(null);
-  const [backend, setBackend] = useState<BackendKind>(defaultBackend);
 
   const run = async (name: string, task: () => Promise<void>, done?: string): Promise<void> => {
     setBusy(name);
@@ -164,6 +165,13 @@ function ComputerControls() {
       setBusy(null);
     }
   };
+
+  const statusOf = (kind: BackendKind): BackendStatus | undefined => backends?.backends.find((b) => b.kind === kind);
+  const selected = statusOf(backend);
+  // The saved default may be one this hub cannot run (it was chosen before, or on another hub). The hub then uses its own default.
+  const blocked = selected !== undefined && !selected.available ? selected : null;
+  const needSetup = (backends?.backends ?? []).filter((b) => !b.available);
+  const fallback = backends && statusOf(backends.default)?.available ? backends.default : null;
 
   const state = computer?.state;
   const running = state === 'running' || state === 'starting';
@@ -209,21 +217,34 @@ function ComputerControls() {
           <SelectInput
             {...p}
             value={backend}
-            onChange={(e) => {
-              const next = e.target.value as BackendKind;
-              setBackend(next);
-              void run('default', () => actions.updateSettings({ defaultBackend: next }), 'Default backend saved.');
-            }}
+            onChange={(e) => void run('default', () => actions.updateSettings({ defaultBackend: e.target.value as BackendKind }), 'Default backend saved.')}
           >
             {(Object.keys(BACKEND_INFO) as BackendKind[]).map((k) => (
-              <option key={k} value={k}>
-                {BACKEND_INFO[k].label}
+              <option key={k} value={k} disabled={statusOf(k)?.available === false}>
+                {backendOptionLabel(k, statusOf(k))}
               </option>
             ))}
           </SelectInput>
         )}
       </Field>
-      {computer && computer.backend !== backend ? (
+      {blocked ? (
+        <div className="callout callout--warn">
+          <Icon name="alert" size={18} />
+          <div className="stack" style={gap(8)}>
+            <span>
+              {BACKEND_INFO[backend].label} isn’t {blocked.missing?.length ? 'configured' : 'available'} on this hub. {backendNeeds(blocked)}
+              {computer && computer.backend !== backend ? ` Your Bots use “${BACKEND_INFO[computer.backend].label}” instead.` : ''}
+            </span>
+            {fallback ? (
+              <div>
+                <Button size="sm" busy={busy === 'fallback'} onClick={() => void run('fallback', () => actions.setBackend(fallback), 'Default backend saved.')}>
+                  Use “{BACKEND_INFO[fallback].label}” as my default
+                </Button>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      ) : computer && computer.backend !== backend ? (
         <div className="callout callout--warn">
           <Icon name="info" size={18} />
           <div className="stack" style={gap(8)}>
@@ -235,6 +256,21 @@ function ComputerControls() {
             </div>
           </div>
         </div>
+      ) : null}
+      {needSetup.length > 0 ? (
+        <details className="backend-setup">
+          <summary>
+            {needSetup.length} {needSetup.length === 1 ? 'backend needs' : 'backends need'} setup on this hub
+          </summary>
+          <p className="subtle">The hub reads its settings when it starts, so restart it after changing them.</p>
+          <ul>
+            {needSetup.map((b) => (
+              <li key={b.kind}>
+                <strong>{BACKEND_INFO[b.kind].label}.</strong> {backendNeeds(b)}
+              </li>
+            ))}
+          </ul>
+        </details>
       ) : null}
 
       <ConfirmDialog
@@ -355,6 +391,14 @@ export function SettingsPage() {
   const actions = useActions();
   const toast = useToast();
   const zones = useMemo(() => timeZones(settings?.timezone ?? 'UTC'), [settings?.timezone]);
+  const route = useRoute();
+  const section = route.name === 'settings' ? route.section : undefined;
+  const loaded = settings !== undefined;
+
+  // `#/settings/computer` (the "Computer settings" links) lands on the Computer section, not at the top of a long page.
+  useEffect(() => {
+    if (section && loaded) document.getElementById(`settings-${section}`)?.scrollIntoView?.({ block: 'start' });
+  }, [section, loaded]);
 
   const save = (patch: Parameters<typeof actions.updateSettings>[0], message = 'Saved.'): void => {
     actions.updateSettings(patch).then(
@@ -427,7 +471,7 @@ export function SettingsPage() {
         </div>
       </Section>
 
-      <Section title="Computer" hint="One computer, shared by all your Bots. Each Bot works on its own screen.">
+      <Section id="settings-computer" title="Computer" hint="One computer, shared by all your Bots. Each Bot works on its own screen.">
         <ComputerControls />
       </Section>
 

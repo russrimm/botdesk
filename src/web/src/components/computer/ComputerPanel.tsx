@@ -161,7 +161,7 @@ export function ComputerPanel() {
               <Button variant="primary" icon="refresh" busy={busy} onClick={() => void run(actions.recoverComputer)}>
                 Recover
               </Button>
-              <Link to="/settings" className="btn">
+              <Link to="/settings/computer" className="btn">
                 Computer settings
               </Link>
             </div>
@@ -172,7 +172,7 @@ export function ComputerPanel() {
       ) : null}
 
       <p className="cpanel__foot">
-        <Link to="/settings">Computer settings</Link>
+        <Link to="/settings/computer">Computer settings</Link>
         {computer.state === 'running' ? (
           <Button size="sm" variant="ghost" busy={busy} onClick={() => void run(() => actions.stopComputer(true))}>
             Suspend

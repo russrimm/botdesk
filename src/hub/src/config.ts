@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { LIMITS, type BackendKind } from '@botdesk/shared';
 
-const BACKENDS = [
+export const BACKENDS = [
   'local-chromium',
   'local-linux-desktop',
   'aca-sandbox',

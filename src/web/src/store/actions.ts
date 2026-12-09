@@ -69,11 +69,12 @@ export function createActions({ store, api }: ActionDeps) {
   };
 
   async function loadLists(): Promise<void> {
-    const [bots, groups, computer, approvals, takeovers, drafts, suggestions, routines, notifications, connectors] =
+    const [bots, groups, computer, backends, approvals, takeovers, drafts, suggestions, routines, notifications, connectors] =
       await Promise.all([
         settle(api('GET /api/bots'), { bots: [] }),
         settle(api('GET /api/groups'), { groups: [] }),
         settle(api('GET /api/computer'), null),
+        settle(api('GET /api/computer/backends'), null),
         settle(api('GET /api/approvals'), { approvals: [] }),
         settle(api('GET /api/takeovers'), { takeovers: [] }),
         settle(api('GET /api/drafts'), { drafts: [] }),
@@ -85,6 +86,8 @@ export function createActions({ store, api }: ActionDeps) {
     update((s) => {
       let next: AppState = {
         ...s,
+        // A failed reload keeps the last known list.
+        backends: backends ?? s.backends,
         bots: indexById(bots.bots),
         approvals: { ...s.approvals, ...indexById(approvals.approvals) },
         takeovers: { ...s.takeovers, ...indexById(takeovers.takeovers) },
@@ -380,7 +383,11 @@ export function createActions({ store, api }: ActionDeps) {
   const stopComputer = (suspend: boolean): Promise<void> => computerCall(api('POST /api/computer/stop', { body: { suspend } }));
   const recoverComputer = (): Promise<void> => computerCall(api('POST /api/computer/recover'));
   const resetComputer = (): Promise<void> => computerCall(api('POST /api/computer/reset'));
-  const setBackend = (backend: BackendKind): Promise<void> => computerCall(api('PUT /api/computer/backend', { body: { backend } }));
+  /** The hub also saves the backend as the user's default, so the saved settings follow. */
+  const setBackend = async (backend: BackendKind): Promise<void> => {
+    await computerCall(api('PUT /api/computer/backend', { body: { backend } }));
+    update((s) => (s.me ? { ...s, me: { ...s.me, settings: { ...s.me.settings, defaultBackend: backend } } } : s));
+  };
 
   async function setNetworkPolicy(policy: NetworkPolicy): Promise<void> {
     const { networkPolicy } = await api('PUT /api/computer/network-policy', { body: policy });

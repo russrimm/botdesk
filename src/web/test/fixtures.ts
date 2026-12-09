@@ -1,6 +1,7 @@
 import type {
   Approval,
   AppNotification,
+  BackendsResponse,
   Bot,
   Draft,
   Group,
@@ -28,6 +29,20 @@ export const settings: UserSettings = {
   defaultBackend: 'mock',
   networkPolicy: { ...DEFAULT_NETWORK_POLICY },
   facts: { name: 'Alex Rivera' },
+};
+
+/** A hub that runs a local browser, the demo computer and Cloud browser, and needs settings for the rest. */
+export const backends: BackendsResponse = {
+  default: 'local-chromium',
+  backends: [
+    { kind: 'local-chromium', available: true },
+    { kind: 'local-linux-desktop', available: false, reason: 'It needs a Windows host with WSL2.' },
+    { kind: 'aca-sandbox', available: false, missing: ['SANDBOX_IMAGE', 'SANDBOX_GROUP'] },
+    { kind: 'aca-session', available: false, missing: ['SESSION_POOL_ENDPOINT'] },
+    { kind: 'foundry-browser', available: true },
+    { kind: 'w365-agents', available: false, missing: ['W365_POOL_ID', 'W365_SESSION_API', 'W365_TOKEN_SCOPE'] },
+    { kind: 'mock', available: true },
+  ],
 };
 
 export const bot = (id: string, name: string, extra: Partial<Bot> = {}): Bot => ({

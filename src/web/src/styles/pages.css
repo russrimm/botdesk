@@ -121,6 +121,28 @@
   overflow-wrap: anywhere;
 }
 
+.backend-setup {
+  color: var(--ink-2);
+  font-size: 13.5px;
+}
+
+.backend-setup summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.backend-setup p {
+  margin: 8px 0 0;
+}
+
+.backend-setup ul {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding-left: 18px;
+  overflow-wrap: anywhere;
+}
+
 .grid {
   display: grid;
   gap: 12px;
