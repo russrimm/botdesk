@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { DEFAULT_NETWORK_POLICY, type ComputerRecord } from '@botdesk/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ApiError } from '../api/client';
 import { createServices } from '../store/context';
-import { approval, group, ledger, message, scout, settings, text, user } from '../../test/fixtures';
+import { approval, backends, group, ledger, message, scout, settings, text, user } from '../../test/fixtures';
 import { fakeApi, fakeRealtime, fakeScreenSockets, installMatchMedia, removeMatchMedia, type FakeHandlers } from '../../test/helpers';
 import { App } from './App';
 
@@ -150,6 +151,93 @@ describe('responsive switching', () => {
     await user2.click(screen.getByRole('button', { name: 'Show computer panel' }));
     expect(document.querySelector('.app__panel--overlay')).toBeTruthy();
     expect(document.querySelector('.scrim')).toBeTruthy();
+  });
+});
+
+const NOT_CONFIGURED = 'The w365-agents backend is not configured: set W365_POOL_ID, W365_SESSION_API, W365_TOKEN_SCOPE.';
+
+const needsAttention = (extra: Partial<ComputerRecord> = {}) => ({
+  computer: { id: 'comp_1', userId: user.id, backend: 'w365-agents', state: 'error', detail: NOT_CONFIGURED, networkPolicy: { ...DEFAULT_NETWORK_POLICY }, ...extra },
+  screens: [],
+});
+
+describe('the computer panel as an overlay on tablets', () => {
+  const overlay = (): HTMLElement | null => document.querySelector('.app__panel--overlay');
+
+  // A window narrower than 1200px (a side panel, a zoomed browser) shows the panel on top of the page. Its "Computer
+  // settings" link opened Settings behind it, so the user kept seeing the same error and thought nothing had happened.
+  it('closes when a link in it opens a page, so that page is not left hidden behind it', async () => {
+    const user2 = userEvent.setup();
+    boot(1000, '#/bots/bot_scout', { 'GET /api/computer': needsAttention() });
+    await screen.findByText('Hello from Scout');
+    expect(layoutOf()).toBe('tablet');
+    await user2.click(screen.getByRole('button', { name: 'Show computer panel' }));
+    const panel = overlay() as HTMLElement;
+    expect(within(panel).getAllByText(NOT_CONFIGURED).length).toBeGreaterThan(0);
+
+    await user2.click(within(panel).getAllByRole('link', { name: 'Computer settings' })[0] as HTMLElement);
+    expect(window.location.hash).toBe('#/settings/computer');
+    expect(overlay()).toBeNull();
+    expect(document.querySelector('.scrim')).toBeNull();
+    expect(document.querySelector('.app')?.getAttribute('data-panel')).toBe('closed');
+    expect(await screen.findByRole('heading', { level: 1, name: 'Settings' })).toBeTruthy();
+  });
+
+  it('closes for a link in the Inbox tab too', async () => {
+    const user2 = userEvent.setup();
+    const view = boot(1000, '#/bots/bot_scout', { 'GET /api/computer': needsAttention() });
+    await screen.findByText('Hello from Scout');
+    await user2.click(screen.getByRole('button', { name: 'Show computer panel' }));
+    act(() => view.emit({ type: 'approval.updated', approval: approval({ matchedRuleId: 'rule_1' }) }));
+    await user2.click(await screen.findByRole('tab', { name: /Inbox/ }));
+    const card = await screen.findByRole('group', { name: 'Approval request: Place the order for the chair' });
+    await user2.click(within(card).getByRole('link', { name: 'Edit rule' }));
+    expect(window.location.hash).toBe('#/rules');
+    expect(overlay()).toBeNull();
+  });
+
+  it('stays open while the user works in it', async () => {
+    const user2 = userEvent.setup();
+    const view = boot(1000, '#/bots/bot_scout', {
+      'GET /api/computer': needsAttention(),
+      'POST /api/computer/recover': needsAttention({ state: 'starting', detail: undefined }),
+    });
+    await screen.findByText('Hello from Scout');
+    await user2.click(screen.getByRole('button', { name: 'Show computer panel' }));
+    await user2.click(within(overlay() as HTMLElement).getByRole('button', { name: 'Recover' }));
+    await waitFor(() => expect(view.callsTo('POST /api/computer/recover')).toHaveLength(1));
+    expect(overlay()).toBeTruthy();
+    expect(window.location.hash).toBe('#/bots/bot_scout');
+  });
+
+  it('does not close for a link the browser opens elsewhere', async () => {
+    const user2 = userEvent.setup();
+    boot(1000, '#/bots/bot_scout', { 'GET /api/computer': needsAttention() });
+    await screen.findByText('Hello from Scout');
+    await user2.click(screen.getByRole('button', { name: 'Show computer panel' }));
+    await user2.keyboard('{Control>}');
+    await user2.click(within(overlay() as HTMLElement).getAllByRole('link', { name: 'Computer settings' })[0] as HTMLElement);
+    await user2.keyboard('{/Control}');
+    expect(overlay()).toBeTruthy();
+  });
+});
+
+describe('page changes', () => {
+  it('opens each page at its top instead of where the last page was scrolled to', async () => {
+    const user2 = userEvent.setup();
+    boot(1440);
+    await screen.findByText('Hello from Scout');
+    const stage = document.getElementById('main') as HTMLElement;
+    stage.scrollTop = 480;
+    await user2.click(within(rail() as HTMLElement).getByRole('link', { name: 'Settings' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Settings' })).toBeTruthy();
+    expect(stage.scrollTop).toBe(0);
+  });
+
+  it('learns which computer backends the hub can run when it connects', async () => {
+    const view = boot(1440, '#/bots/bot_scout', { 'GET /api/computer/backends': backends });
+    await screen.findByText('Hello from Scout');
+    expect(view.services.store.getState().backends).toEqual(backends);
   });
 });
 

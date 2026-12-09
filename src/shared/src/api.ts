@@ -84,6 +84,22 @@ export interface ComputerSnapshot {
   screens: ScreenState[];
 }
 
+/** Whether the hub can run one computer backend right now. It names settings, never their values. */
+export interface BackendStatus {
+  kind: BackendKind;
+  available: boolean;
+  /** Environment settings the hub still needs before it can use this backend (only when it is not available). */
+  missing?: string[];
+  /** Another reason it cannot be used here, for example the host's operating system (only when it is not available). */
+  reason?: string;
+}
+
+export interface BackendsResponse {
+  /** The hub's own default (`COMPUTER_BACKEND`): where a saved default that is not available falls back to. */
+  default: BackendKind;
+  backends: BackendStatus[];
+}
+
 export interface RuleInput {
   text: string;
   effect: 'ask' | 'allow';
@@ -204,6 +220,8 @@ export interface ApiEndpoints {
 
   // -- computer ---------------------------------------------------------------
   'GET /api/computer': { res: ComputerSnapshot };
+  /** Which backends this hub can run (the others need settings on the hub). Backends that are not available cannot be chosen. */
+  'GET /api/computer/backends': { res: BackendsResponse };
   'POST /api/computer/start': { res: ComputerSnapshot };
   'POST /api/computer/stop': { req: { suspend?: boolean }; res: ComputerSnapshot };
   /** Rebuild from the last durable copy (running work is interrupted). */
@@ -211,6 +229,7 @@ export interface ApiEndpoints {
   /** Fresh computer from the last saved data (installed packages are dropped). */
   'POST /api/computer/reset': { res: ComputerSnapshot };
   'PUT /api/computer/network-policy': { req: NetworkPolicy; res: { networkPolicy: NetworkPolicy } };
+  /** Also saves the backend as the user's default. Answers `computer_unavailable` for a backend this hub cannot run. */
   'PUT /api/computer/backend': { req: { backend: BackendKind }; res: ComputerSnapshot };
 
   // -- vault ------------------------------------------------------------------

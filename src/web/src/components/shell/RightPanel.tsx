@@ -1,3 +1,4 @@
+import type { MouseEvent } from 'react';
 import { navigate, useRoute } from '../../router';
 import { useActions, useSelector } from '../../store/context';
 import { useInbox } from '../../store/hooks';
@@ -18,8 +19,14 @@ export function RightPanel({ overlay }: { overlay?: boolean }) {
     if (route.name === 'computer' || route.name === 'inbox') navigate('/', { replace: true });
   };
 
+  // As an overlay the panel covers the page a link in it opens, so following one has to dismiss the panel.
+  const closeOnNavigate = (event: MouseEvent<HTMLElement>): void => {
+    const plain = event.button === 0 && !event.defaultPrevented && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
+    if (plain && (event.target as Element).closest('a[href^="#/"]')) actions.setUi({ panelOpen: false });
+  };
+
   return (
-    <aside className="panel" aria-label="Computer and inbox" data-overlay={overlay ? 'true' : undefined}>
+    <aside className="panel" aria-label="Computer and inbox" data-overlay={overlay ? 'true' : undefined} onClick={overlay ? closeOnNavigate : undefined}>
       <header className="panel__head">
         <Tabs
           group="panel"

@@ -26,9 +26,9 @@ export function Page({ title, lede, actions, children, wide }: PageProps) {
   );
 }
 
-export function Section({ title, hint, actions, children, className }: { title?: string; hint?: ReactNode; actions?: ReactNode; children: ReactNode; className?: string }) {
+export function Section({ title, hint, actions, children, className, id }: { title?: string; hint?: ReactNode; actions?: ReactNode; children: ReactNode; className?: string; id?: string }) {
   return (
-    <section className={cx('section', className)}>
+    <section id={id} className={cx('section', className)}>
       {title || actions ? (
         <div className="section__head">
           <div>

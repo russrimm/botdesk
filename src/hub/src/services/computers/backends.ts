@@ -2,17 +2,19 @@
  * The Azure and Windows backends of the hub's computer registry (`local-chromium` and `mock` are in `factory.ts`).
  *
  * Every factory reads its settings from `hub.config`, names the missing settings when it cannot start (so a half-configured
- * backend answers `computer_unavailable` with something actionable), and loads its SDKs lazily. Nothing here has run against
- * live Azure services in this repository's tests: the options handed to each backend are covered by `backends.test.ts`.
+ * backend answers `computer_unavailable` with something actionable), and loads its SDKs lazily. What each backend needs is
+ * declared once (`REQUIREMENTS`): the factory checks it and the registry reports it, so the UI only offers backends that can
+ * start. Nothing here has run against live Azure services in this repository's tests: the options handed to each backend are
+ * covered by `backends.test.ts`.
  */
 import { createHmac, randomBytes } from 'node:crypto';
 import { join } from 'node:path';
-import { BotdeskError, type BackendKind, type Computer } from '@botdesk/shared';
+import { BotdeskError, type BackendKind, type BackendStatus, type Computer } from '@botdesk/shared';
 import type * as computerCore from '@botdesk/computer-core';
 import type * as azureIdentity from '@azure/identity';
 import type { HubContext } from '../../context';
 import type { SealedBlob } from '../../security/crypto';
-import type { BackendFactory } from './factory';
+import type { BackendFactory, BackendRequirements } from './factory';
 import { createStateStore } from './state-store';
 
 type Core = typeof computerCore;
@@ -35,12 +37,61 @@ export const SESSION_CHECKPOINT_MS = 5 * 60_000;
 
 const unavailable = (message: string): BotdeskError => new BotdeskError('computer_unavailable', message, 503);
 
-function requireSettings(backend: BackendKind, settings: Record<string, unknown>): void {
-  const missing = Object.entries(settings)
+/** The names of the settings that are not set. */
+export function missingSettings(settings: Record<string, unknown>): string[] {
+  return Object.entries(settings)
     .filter(([, value]) => value === undefined || value === '')
     .map(([name]) => name);
-  if (missing.length > 0) throw unavailable(`The ${backend} backend is not configured: set ${missing.join(', ')}.`);
 }
+
+/** Why a backend that is not available cannot be used, as the sentence `computer_unavailable` carries. */
+export function unavailableMessage({ kind, missing, reason }: BackendStatus): string {
+  if (missing && missing.length > 0) return `The ${kind} backend is not configured: set ${missing.join(', ')}.`;
+  return `The ${kind} backend cannot run here.${reason ? ` ${reason}` : ''}`;
+}
+
+function requireSettings(backend: BackendKind, settings: Record<string, unknown>): void {
+  const missing = missingSettings(settings);
+  if (missing.length > 0) throw unavailable(unavailableMessage({ kind: backend, available: false, missing }));
+}
+
+/**
+ * What each backend needs from the hub. The factory below checks the same declaration when it builds the computer, and the
+ * registry reports it (`GET /api/computer/backends`): change one and the other follows.
+ */
+const REQUIREMENTS = {
+  'local-linux-desktop': { unsupported: () => (process.platform === 'win32' ? undefined : 'It needs a Windows host with WSL2.') },
+  'aca-sandbox': {
+    settings: ({ sandbox, azure }) => ({
+      SANDBOX_IMAGE: sandbox.image,
+      SANDBOX_IDENTITY_ID: sandbox.identityId,
+      SANDBOX_GROUP: sandbox.group,
+      SANDBOX_REGION: sandbox.region,
+      AZURE_TENANT_ID: azure.tenantId,
+      AZURE_SUBSCRIPTION_ID: azure.subscriptionId,
+      AZURE_RESOURCE_GROUP: azure.resourceGroup,
+    }),
+  },
+  'aca-session': { settings: ({ sessionPoolEndpoint }) => ({ SESSION_POOL_ENDPOINT: sessionPoolEndpoint }) },
+  'foundry-browser': {
+    settings: ({ playwright }) => ({ PLAYWRIGHT_WORKSPACE_ID: playwright.workspaceId, PLAYWRIGHT_REGION: playwright.region }),
+  },
+  // The two routes need different settings (`W365_ROUTE`): the gateway route signs in as the agent user, the other opens a pool session.
+  'w365-agents': {
+    settings: ({ w365, azure }) =>
+      w365.route === 'gateway'
+        ? {
+            AZURE_TENANT_ID: azure.tenantId,
+            W365_BLUEPRINT_ID: w365.blueprintId,
+            W365_AGENT_IDENTITY_ID: w365.agentIdentityId,
+            W365_AGENT_USER: w365.agentUser,
+          }
+        : { W365_POOL_ID: w365.poolId, W365_SESSION_API: w365.sessionApi, W365_TOKEN_SCOPE: w365.tokenScope },
+  },
+} satisfies Partial<Record<BackendKind, BackendRequirements>>;
+
+const requirementsOf = (kind: BackendKind): BackendRequirements | undefined =>
+  (REQUIREMENTS as Partial<Record<BackendKind, BackendRequirements>>)[kind];
 
 // -- the hub's identity and secret -------------------------------------------------------------------------------------
 
@@ -181,12 +232,7 @@ function gatewaySetup(hub: HubContext, deps: BackendDeps): Promise<GatewaySetup>
   return memo(gatewaySetups, hub, async () => {
     const { tenantId } = hub.config.azure;
     const { blueprintId, agentIdentityId, agentUser, tokenScope, gatewayUrl } = hub.config.w365;
-    requireSettings('w365-agents', {
-      AZURE_TENANT_ID: tenantId,
-      W365_BLUEPRINT_ID: blueprintId,
-      W365_AGENT_IDENTITY_ID: agentIdentityId,
-      W365_AGENT_USER: agentUser,
-    });
+    requireSettings('w365-agents', REQUIREMENTS['w365-agents'].settings(hub.config));
     const [core, { DefaultAzureCredential }] = await Promise.all([deps.core(), deps.identity()]);
     try {
       const url = gatewayUrl ?? core.gatewayUrlFor(tenantId as string);
@@ -253,11 +299,16 @@ export function withPersistence(
 
 // -- the factories -------------------------------------------------------------------------------------------------------
 
-type Register = (kind: BackendKind, factory: BackendFactory) => void;
+type Register = (kind: BackendKind, factory: BackendFactory, requirements?: BackendRequirements) => void;
 
-export function registerRemoteBackends(register: Register, deps: BackendDeps = defaultDeps): void {
+export function registerRemoteBackends(registerFactory: Register, deps: BackendDeps = defaultDeps): void {
+  // Every factory is registered with what it needs from the hub, so the registry can tell when it could not start.
+  const register = (kind: BackendKind, factory: BackendFactory): void => registerFactory(kind, factory, requirementsOf(kind));
+
   register('local-linux-desktop', async ({ hub, computerId }) => {
-    if (process.platform !== 'win32') throw unavailable('The local-linux-desktop backend runs in a WSL2 distro and needs a Windows host.');
+    if (REQUIREMENTS['local-linux-desktop'].unsupported()) {
+      throw unavailable('The local-linux-desktop backend runs in a WSL2 distro and needs a Windows host.');
+    }
     const { createWslComputer } = await deps.core();
     const { autoSetup, enableVnc, headlessBrowser, port } = hub.config.wsl;
     return createWslComputer({
@@ -273,15 +324,7 @@ export function registerRemoteBackends(register: Register, deps: BackendDeps = d
 
   register('aca-sandbox', async ({ hub, userId, computerId, networkPolicy }) => {
     const { sandbox, azure } = hub.config;
-    requireSettings('aca-sandbox', {
-      SANDBOX_IMAGE: sandbox.image,
-      SANDBOX_IDENTITY_ID: sandbox.identityId,
-      SANDBOX_GROUP: sandbox.group,
-      SANDBOX_REGION: sandbox.region,
-      AZURE_TENANT_ID: azure.tenantId,
-      AZURE_SUBSCRIPTION_ID: azure.subscriptionId,
-      AZURE_RESOURCE_GROUP: azure.resourceGroup,
-    });
+    requireSettings('aca-sandbox', REQUIREMENTS['aca-sandbox'].settings(hub.config));
     const [{ createAcaSandboxComputer }, objectId, secret] = await Promise.all([deps.core(), hubObjectId(hub, deps), hubSecret(hub)]);
     return createAcaSandboxComputer({
       id: computerId,
@@ -305,7 +348,7 @@ export function registerRemoteBackends(register: Register, deps: BackendDeps = d
   });
 
   register('aca-session', async ({ hub, userId, computerId }) => {
-    requireSettings('aca-session', { SESSION_POOL_ENDPOINT: hub.config.sessionPoolEndpoint });
+    requireSettings('aca-session', REQUIREMENTS['aca-session'].settings(hub.config));
     const [{ createAcaSessionComputer, persistAroundSession }, secret] = await Promise.all([deps.core(), hubSecret(hub)]);
     const computer = createAcaSessionComputer({
       id: computerId,
@@ -323,7 +366,7 @@ export function registerRemoteBackends(register: Register, deps: BackendDeps = d
 
   register('foundry-browser', async ({ hub, computerId, networkPolicy }) => {
     const { workspaceId, region, secretStoreId } = hub.config.playwright;
-    requireSettings('foundry-browser', { PLAYWRIGHT_WORKSPACE_ID: workspaceId, PLAYWRIGHT_REGION: region });
+    requireSettings('foundry-browser', REQUIREMENTS['foundry-browser'].settings(hub.config));
     const { FoundryBrowserComputer } = await deps.core();
     return new FoundryBrowserComputer({
       id: computerId,
@@ -337,6 +380,7 @@ export function registerRemoteBackends(register: Register, deps: BackendDeps = d
   });
 
   register('w365-agents', async ({ hub, userId, computerId }) => {
+    requireSettings('w365-agents', REQUIREMENTS['w365-agents'].settings(hub.config));
     const logger: computerCore.BackendLogger = (level, message, meta) => hub.log[level]({ backend: 'w365-agents', ...meta }, message);
     const { route, poolId, sessionApi, tokenScope, browserMode } = hub.config.w365;
     if (route === 'gateway') {
@@ -350,7 +394,6 @@ export function registerRemoteBackends(register: Register, deps: BackendDeps = d
       });
       return withGatewaySlot(computer, hub, computerId, hub.config.w365.gatewayMaxComputers);
     }
-    requireSettings('w365-agents', { W365_POOL_ID: poolId, W365_SESSION_API: sessionApi, W365_TOKEN_SCOPE: tokenScope });
     const [core, { DefaultAzureCredential }] = await Promise.all([deps.core(), deps.identity()]);
     // With Entra sign-in the user's external id is their object id: the interactive session belongs to them.
     const user = hub.config.authMode === 'entra' ? await hub.users.get(userId) : undefined;

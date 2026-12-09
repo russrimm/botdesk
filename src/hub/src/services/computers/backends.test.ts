@@ -6,8 +6,8 @@ import { FakeComputer } from '@botdesk/computer-core/testing';
 import { BotdeskError, DEFAULT_NETWORK_POLICY, type BackendKind, type Computer, type NetworkPolicy } from '@botdesk/shared';
 import type { HubConfig } from '../../config';
 import type { HubContext } from '../../context';
-import { SESSION_CHECKPOINT_MS, objectIdFromToken, registerRemoteBackends, withPersistence, type BackendDeps } from './backends';
-import type { BackendContext, BackendFactory } from './factory';
+import { SESSION_CHECKPOINT_MS, objectIdFromToken, registerRemoteBackends, unavailableMessage, withPersistence, type BackendDeps } from './backends';
+import { BackendRegistry, type BackendContext, type BackendFactory } from './factory';
 import { createTestHub, waitFor, type TestHub } from '../../test-harness';
 
 const OID = '0b8a7d2e-4c1f-4f3a-9d57-1a2b3c4d5e6f';
@@ -150,6 +150,32 @@ describe('the Azure and Windows backends of the computer registry', () => {
     }
   });
 
+  it('reports what each backend still needs from the same declaration its factory checks', async () => {
+    const { deps } = fakeDeps();
+    register(deps);
+    const registry = new BackendRegistry();
+    registerRemoteBackends((kind, factory, requirements) => registry.register(kind, factory, requirements), deps);
+    const bare = await createTestHub();
+    try {
+      for (const kind of ['aca-sandbox', 'aca-session', 'foundry-browser', 'w365-agents'] as const) {
+        const status = registry.status(kind, bare.hub.config);
+        expect(status).toMatchObject({ kind, available: false });
+        expect(status.missing?.length).toBeGreaterThan(0);
+        // The factory refuses with a message naming exactly the settings that are reported.
+        await expect(build(kind, bare.hub)).rejects.toMatchObject({ message: unavailableMessage(status), code: 'computer_unavailable' });
+      }
+      // With the settings in place, the same declaration says the backend can start.
+      expect(registry.status('aca-sandbox', th.hub.config)).toEqual({ kind: 'aca-sandbox', available: true });
+      expect(registry.status('foundry-browser', hubWith({ playwright: { workspaceId: 'ws-1', region: 'eastus' } }).config)).toEqual({ kind: 'foundry-browser', available: true });
+      // A backend nobody registered is not part of the build; one registered without requirements (`local-chromium`, `mock`, a fake) always can run.
+      expect(registry.status('mock', bare.hub.config)).toEqual({ kind: 'mock', available: false, reason: 'It is not part of this build.' });
+      registry.register('mock', () => new FakeComputer());
+      expect(registry.status('mock', bare.hub.config)).toEqual({ kind: 'mock', available: true });
+    } finally {
+      await bare.close();
+    }
+  });
+
   describe('local-linux-desktop (WSL2)', () => {
     const onPlatform = async <T>(platform: string, run: () => Promise<T>): Promise<T> => {
       const original = Object.getOwnPropertyDescriptor(process, 'platform') as PropertyDescriptor;
@@ -164,6 +190,15 @@ describe('the Azure and Windows backends of the computer registry', () => {
     it('needs a Windows host', async () => {
       register(fakeDeps().deps);
       await expect(onPlatform('linux', () => build('local-linux-desktop'))).rejects.toMatchObject({ code: 'computer_unavailable' });
+    });
+
+    it('is reported as unavailable, with the reason, on a host that is not Windows', async () => {
+      const registry = new BackendRegistry();
+      registerRemoteBackends((kind, factory, requirements) => registry.register(kind, factory, requirements), fakeDeps().deps);
+      const status = await onPlatform('linux', async () => registry.status('local-linux-desktop', th.hub.config));
+      expect(status).toEqual({ kind: 'local-linux-desktop', available: false, reason: 'It needs a Windows host with WSL2.' });
+      expect(unavailableMessage(status)).toBe('The local-linux-desktop backend cannot run here. It needs a Windows host with WSL2.');
+      expect(await onPlatform('win32', async () => registry.status('local-linux-desktop', th.hub.config))).toEqual({ kind: 'local-linux-desktop', available: true });
     });
 
     it('keeps its state under the hub home and takes its options from the configuration', async () => {
@@ -357,6 +392,21 @@ describe('the Azure and Windows backends of the computer registry', () => {
       expect(await message(hubWith({ azure: {}, w365: w365Config({ route: 'gateway' }) }))).toBe(
         'The w365-agents backend is not configured: set AZURE_TENANT_ID, W365_BLUEPRINT_ID, W365_AGENT_IDENTITY_ID, W365_AGENT_USER.',
       );
+    });
+
+    it('is reported as available from the settings of its own route, so Settings does not grey out a configured gateway', () => {
+      const registry = new BackendRegistry();
+      registerRemoteBackends((kind, factory, requirements) => registry.register(kind, factory, requirements), fakeDeps().deps);
+      const status = (w365: HubConfig['w365']) => registry.status('w365-agents', hubWith({ w365 }).config);
+      // No pool and no session API are needed on the gateway route.
+      expect(status(w365Config({ route: 'gateway', blueprintId: BLUEPRINT, agentIdentityId: AGENT, agentUser: 'agent-1@contoso.example' }))).toEqual({ kind: 'w365-agents', available: true });
+      expect(status(w365Config({ route: 'gateway', poolId: 'pool-1', sessionApi: 'https://api.example.com', tokenScope: 'api://w365/.default' }))).toEqual({
+        kind: 'w365-agents',
+        available: false,
+        missing: ['W365_BLUEPRINT_ID', 'W365_AGENT_IDENTITY_ID', 'W365_AGENT_USER'],
+      });
+      // And the agent user is not needed on the session API route.
+      expect(status(w365Config({ poolId: 'pool-1', sessionApi: 'https://api.example.com', tokenScope: 'api://w365/.default' }))).toEqual({ kind: 'w365-agents', available: true });
     });
 
     it('starts the computer as the agent user: the gateway URL of the tenant, no pool, no session API and no user binding', async () => {

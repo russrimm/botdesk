@@ -9,6 +9,9 @@ export function computerRoutes(): RouteTable {
     'GET /api/computer': {
       handler: ({ hub, user }) => core(hub).computers.snapshot(user.id),
     },
+    'GET /api/computer/backends': {
+      handler: ({ hub }) => core(hub).computers.backends(),
+    },
     'POST /api/computer/start': {
       handler: ({ hub, user }) => core(hub).computers.startComputer(user.id),
     },

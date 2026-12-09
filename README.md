@@ -29,6 +29,15 @@ $env:FOUNDRY_DEPLOYMENT = "gpt-6-luna"
 npm run dev
 ```
 
+To avoid retyping them, put the settings in a `.env` file at the repo root (it is git-ignored and kept out of the container build). `npm run dev` and `npm start` load it when it exists:
+
+```
+FOUNDRY_ENDPOINT=https://<your-resource>.cognitiveservices.azure.com/
+FOUNDRY_DEPLOYMENT=gpt-6-luna
+```
+
+`.env.example` lists every setting the hub reads. A variable already set in your shell wins over the file, and the hub reads the file only at start, so restart it after editing. These two values are not secrets: the hub signs in to Azure with `az login`, so no key is needed.
+
 A guided walkthrough with the bundled demo site (sign-in + one-time code + an approval + a human take-over) is in [`src/hub/README.md`](src/hub/README.md). Prefer to watch it run? `node scripts/live-e2e.mjs --start` does the same against the real model and checks the result.
 
 ## Where a Bot's computer can live
@@ -44,7 +53,7 @@ One `Computer` interface, six backends. Set `COMPUTER_BACKEND` (or switch in the
 | `foundry-browser` | Playwright Workspaces remote MCP (the managed browser behind Foundry browser automation) | no | ephemeral | in-process fakes only |
 | `w365-agents` | Windows 365 for Agents Cloud PC (tenant enablement needed) | yes (Windows) | reset on release | in-process fakes; the gateway route was checked live: sign-in, handshake and real Cloud PC sessions |
 
-Setup, environment variables and caveats for each are in [`docs/COMPUTER-SERVER.md`](docs/COMPUTER-SERVER.md) (Linux desktop, sandboxes, sessions) and [`docs/BACKENDS-MICROSOFT.md`](docs/BACKENDS-MICROSOFT.md) (Playwright Workspaces, Windows 365). A backend that is not configured says exactly which settings are missing.
+Setup, environment variables and caveats for each are in [`docs/COMPUTER-SERVER.md`](docs/COMPUTER-SERVER.md) (Linux desktop, sandboxes, sessions) and [`docs/BACKENDS-MICROSOFT.md`](docs/BACKENDS-MICROSOFT.md) (Playwright Workspaces, Windows 365). A backend that is not configured says exactly which settings are missing: the Settings page greys it out with that list, and a saved choice that this hub cannot run falls back to `COMPUTER_BACKEND`.
 
 The dedicated Linux desktop on Windows:
 

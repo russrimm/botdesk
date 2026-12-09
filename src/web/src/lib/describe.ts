@@ -1,4 +1,4 @@
-import type { ApprovalWarning, BackendKind, BotAvatar, RoutineTrigger } from '@botdesk/shared';
+import type { ApprovalWarning, BackendKind, BackendStatus, BotAvatar, RoutineTrigger } from '@botdesk/shared';
 
 export const AVATAR_SHAPES: BotAvatar['shape'][] = ['circle', 'square', 'hex', 'diamond', 'star'];
 
@@ -53,6 +53,22 @@ export const BACKEND_INFO: Record<BackendKind, { label: string; hint: string }> 
   'w365-agents': { label: 'Windows 365 Cloud PC', hint: 'A Windows desktop for agents with screen sharing.' },
   mock: { label: 'Demo computer', hint: 'A simulated computer for trying BotDesk.' },
 };
+
+/** "A", "A and B", "A, B, and C". */
+export function listNames(names: string[]): string {
+  return names.length <= 2 ? names.join(' and ') : `${names.slice(0, -1).join(', ')}, and ${names[names.length - 1]}`;
+}
+
+/** What a backend needs before this hub can run it: the settings to set, or why it cannot run here. */
+export function backendNeeds(status: BackendStatus): string {
+  return status.missing && status.missing.length > 0 ? `Set ${listNames(status.missing)}.` : (status.reason ?? 'It is not available on this hub.');
+}
+
+/** The backend's name in a list, flagged when the hub cannot run it. */
+export function backendOptionLabel(kind: BackendKind, status: BackendStatus | undefined): string {
+  if (!status || status.available) return BACKEND_INFO[kind].label;
+  return `${BACKEND_INFO[kind].label} (${status.missing && status.missing.length > 0 ? 'not configured' : 'unavailable'})`;
+}
 
 export const EVENT_SOURCES: { value: Extract<RoutineTrigger, { type: 'event' }>['source']; label: string }[] = [
   { value: 'github', label: 'GitHub' },

@@ -62,9 +62,11 @@ export function coreRoutes(): RouteTable {
       handler: async ({ hub, user, body }) => {
         const patch = body as Partial<UserSettings>;
         const before = await hub.users.getSettings(user.id);
-        await hub.users.updateSettings(user.id, patch);
         // Settings that change the live computer take effect right away (the services are absent in bare test hubs).
         const computers = hub.services.get(SERVICE_KEYS.computers) as ComputerManager | undefined;
+        // A backend this hub cannot run is refused before anything is saved, so the user is never left on it.
+        if (patch.defaultBackend && patch.defaultBackend !== before.defaultBackend) computers?.assertBackendUsable(patch.defaultBackend);
+        await hub.users.updateSettings(user.id, patch);
         if (computers) {
           const settings = await hub.users.getSettings(user.id);
           if (patch.networkPolicy) await computers.applyNetworkPolicy(user.id, settings.networkPolicy);

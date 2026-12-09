@@ -520,6 +520,8 @@
 
 .section {
   margin-bottom: 36px;
+  /* A section scrolled to by a link (`#/settings/computer`) keeps some room above its title. */
+  scroll-margin-top: 24px;
 }
 
 .section__head {

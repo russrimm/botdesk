@@ -135,6 +135,19 @@ exclusive, so one Bot at a time holds it.
 five. Every factory loads its SDK lazily and names the missing settings when it is not configured, so a half-configured backend
 answers `computer_unavailable: The aca-sandbox backend is not configured: set SANDBOX_IMAGE, ...` instead of failing obscurely.
 
+- **Which backends can run.** What a backend needs from the hub (its settings, or a host platform) is declared once, next to its
+  factory (`REQUIREMENTS` in `backends.ts`); the factory checks it and `BackendRegistry.status` reports it. What a backend needs can
+  depend on its configuration: `w365-agents` needs the pool settings on the default route and the agent-user settings on
+  `W365_ROUTE=gateway`. A backend registered
+  without requirements (`local-chromium`, `mock`, a test fake) is always available. `GET /api/computer/backends` lists every kind
+  with `available` and, when it is not, the names of the missing settings (never their values) or the reason. The Settings page
+  greys out those backends, and `PUT /api/computer/backend` and `PATCH /api/settings` refuse them with `computer_unavailable`
+  before anything is saved.
+- **A saved default the hub cannot run.** The user's saved `defaultBackend` decides the backend until a computer instance exists.
+  When this hub cannot run it (it was chosen on another hub, or its settings were removed), the computer uses the hub's own
+  `COMPUTER_BACKEND` instead, so a Bot is never stuck on a backend that cannot start. The saved choice is kept and comes back as
+  soon as the settings do. What a previous process reported about the computer (`detail`) is dropped when the hub starts.
+
 - **Network policy.** The manager pushes the user's saved policy right after a computer starts and stops the computer again if
   that fails (a computer never runs without the policy). Changing the policy while a computer is stopped just saves it.
 - **Hub identity.** `aca-sandbox` admits only the hub on its Entra-protected port: `HUB_OBJECT_ID` (set by the Bicep template),

@@ -114,4 +114,11 @@ describe('ComputerPanel', () => {
     expect(view.callsTo('POST /api/computer/recover')).toHaveLength(1);
     expect(await screen.findByText('Starting the computer…')).toBeTruthy();
   });
+
+  it('links to the Computer section of Settings, not just the top of the page', () => {
+    renderApp(<ComputerPanel />, { state: { computer: computer({ state: 'error', detail: 'Sandbox crashed' }) } });
+    const links = screen.getAllByRole('link', { name: 'Computer settings' });
+    expect(links).toHaveLength(2);
+    expect(links.map((a) => a.getAttribute('href'))).toEqual(['#/settings/computer', '#/settings/computer']);
+  });
 });
