@@ -438,6 +438,13 @@ export function VaultPage() {
   const items = vault.data ?? [];
   const counts = { all: items.length, login: items.filter((i) => i.type === 'login').length, contact: items.filter((i) => i.type === 'contact').length, secret: items.filter((i) => i.type === 'secret').length };
   const shown = filter === 'all' ? items : items.filter((i) => i.type === filter);
+  // The empty-state box carries "Add item", so the header copy hides while the box shows. Import CSV is not a duplicate.
+  const isEmpty = vault.data !== undefined && shown.length === 0;
+  const addItem = (
+    <Button variant="primary" icon="plus" onClick={() => setEditing('new')}>
+      Add item
+    </Button>
+  );
 
   return (
     <Page
@@ -448,9 +455,7 @@ export function VaultPage() {
           <Button icon="download" onClick={() => setImporting(true)}>
             Import CSV
           </Button>
-          <Button variant="primary" icon="plus" onClick={() => setEditing('new')}>
-            Add item
-          </Button>
+          {isEmpty ? null : addItem}
         </>
       }
     >
@@ -469,8 +474,8 @@ export function VaultPage() {
       <div role="tabpanel" id={panelId('vault', filter)} aria-labelledby={tabId('vault', filter)} style={{ marginTop: 20 }}>
         {vault.loading && !vault.data ? <SkeletonRows count={3} label="Loading vault" /> : null}
         {vault.error && !vault.data ? <ErrorState message={vault.error} onRetry={vault.reload} /> : null}
-        {vault.data && shown.length === 0 ? (
-          <EmptyState icon="lock" title={filter === 'all' ? 'Your vault is empty' : 'Nothing here yet'} action={<Button variant="primary" icon="plus" onClick={() => setEditing('new')}>Add item</Button>}>
+        {isEmpty ? (
+          <EmptyState icon="lock" title={filter === 'all' ? 'Your vault is empty' : 'Nothing here yet'} action={addItem}>
             Save a login once and your Bots can sign in for you without ever seeing the password.
           </EmptyState>
         ) : null}

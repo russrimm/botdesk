@@ -150,16 +150,19 @@ export function SkillsPage() {
 
   const list = skills.data ?? [];
   const drafts = list.filter((s) => s.draft);
+  // The empty-state box carries the create button, so the header copy hides while the box shows.
+  const isEmpty = skills.data !== undefined && list.length === 0;
+  const newSkill = (
+    <Button variant="primary" icon="plus" onClick={() => setEditing('new')}>
+      New skill
+    </Button>
+  );
 
   return (
     <Page
       title="Skills"
       lede="Skills teach your Bots how you like things done. Write one, let a Bot write one, or show a Bot once and it drafts the skill."
-      actions={
-        <Button variant="primary" icon="plus" onClick={() => setEditing('new')}>
-          New skill
-        </Button>
-      }
+      actions={isEmpty ? undefined : newSkill}
     >
       {drafts.length > 0 ? (
         <p className="callout callout--warn" role="status" style={{ marginBottom: 20 }}>
@@ -171,8 +174,8 @@ export function SkillsPage() {
       ) : null}
       {skills.loading && !skills.data ? <SkeletonRows count={3} label="Loading skills" /> : null}
       {skills.error && !skills.data ? <ErrorState message={skills.error} onRetry={skills.reload} /> : null}
-      {skills.data && list.length === 0 ? (
-        <EmptyState icon="sparkles" title="No skills yet" action={<Button variant="primary" icon="plus" onClick={() => setEditing('new')}>New skill</Button>}>
+      {isEmpty ? (
+        <EmptyState icon="sparkles" title="No skills yet" action={newSkill}>
           Try teaching a task: take control of the computer, do it once, and your Bot drafts the skill for you.
         </EmptyState>
       ) : null}

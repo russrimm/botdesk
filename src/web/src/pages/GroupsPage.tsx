@@ -92,20 +92,23 @@ export function GroupsPage() {
   const [editing, setEditing] = useState<Group | 'new' | null>(null);
   const [deleting, setDeleting] = useState<Group | null>(null);
   const list = useMemo(() => Object.values(groups).sort((a, b) => a.name.localeCompare(b.name)), [groups]);
+  // The empty-state box carries the create button, so the header copy hides while the box shows.
+  const isEmpty = session === 'ready' && list.length === 0;
+  const newGroup = (
+    <Button variant="primary" icon="plus" onClick={() => setEditing('new')} disabled={Object.keys(bots).length === 0}>
+      New group
+    </Button>
+  );
 
   return (
     <Page
       title="Groups"
       lede="Put several Bots in one conversation. They answer when you @mention them."
-      actions={
-        <Button variant="primary" icon="plus" onClick={() => setEditing('new')} disabled={Object.keys(bots).length === 0}>
-          New group
-        </Button>
-      }
+      actions={isEmpty ? undefined : newGroup}
     >
       {session === 'loading' ? <SkeletonRows count={2} label="Loading groups" /> : null}
-      {session === 'ready' && list.length === 0 ? (
-        <EmptyState icon="users" title="No groups yet" action={<Button variant="primary" icon="plus" onClick={() => setEditing('new')}>New group</Button>}>
+      {isEmpty ? (
+        <EmptyState icon="users" title="No groups yet" action={newGroup}>
           Try a group for a project: one Bot researches, another keeps the budget.
         </EmptyState>
       ) : null}
