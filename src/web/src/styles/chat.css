@@ -937,6 +937,19 @@
   font-size: 12.5px;
 }
 
+/* Phrases wrap as units, so a narrow pane never splits a key from its label. */
+.composer__hint--keys {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
+.composer__hint--keys > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
 @media (pointer: coarse) {
   .composer__hint--keys {
     display: none;
