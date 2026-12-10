@@ -40,6 +40,8 @@ FOUNDRY_DEPLOYMENT=gpt-6-luna
 
 A guided walkthrough with the bundled demo site (sign-in + one-time code + an approval + a human take-over) is in [`src/hub/README.md`](src/hub/README.md). Prefer to watch it run? `node scripts/live-e2e.mjs --start` does the same against the real model and checks the result.
 
+Use **Maximize computer** in the Computer panel to fill the screen while watching or taking control. The live view and take-control controls stay together; choose **Restore computer** or press **Esc** to return to the panel. This requires a browser that supports fullscreen.
+
 ## Where a Bot's computer can live
 
 One `Computer` interface, six backends. Set `COMPUTER_BACKEND` (or switch in the UI).

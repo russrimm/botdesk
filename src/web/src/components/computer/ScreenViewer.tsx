@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type CompositionEvent, type KeyboardEvent, type MouseEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type CompositionEvent, type CSSProperties, type KeyboardEvent, type MouseEvent } from 'react';
 import type { HumanInputEvent, MouseButton, ScreenController } from '@botdesk/shared';
 import type { ScreenSocket } from '../../api/screenSocket';
 import type { SocketStatus } from '../../api/socket';
@@ -328,7 +328,7 @@ export function ScreenViewer({ screenId, className, teaching }: ScreenViewerProp
         <div
           ref={surfaceRef}
           className="viewer__surface"
-          style={{ aspectRatio: aspect, touchAction: inControl ? 'none' : 'pan-y' }}
+          style={{ aspectRatio: aspect, '--screen-aspect': size ? size.width / size.height : 8 / 5, touchAction: inControl ? 'none' : 'pan-y' } as CSSProperties}
           role={inControl ? 'application' : undefined}
           aria-label={inControl ? 'Computer screen. You have control.' : undefined}
           data-testid="screen-surface"

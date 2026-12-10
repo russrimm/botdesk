@@ -8,6 +8,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { createPortal } from 'react-dom';
 import { cx, gap } from '../lib/cx';
 import { Button } from './controls';
 import { Icon, type IconName } from './Icon';
@@ -31,6 +32,12 @@ const ToastContext = createContext<ToastApi | null>(null);
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<ToastItem[]>([]);
+  const [fullscreenRoot, setFullscreenRoot] = useState<Element | null>(null);
+  useEffect(() => {
+    const syncFullscreen = (): void => setFullscreenRoot(document.fullscreenElement);
+    document.addEventListener('fullscreenchange', syncFullscreen);
+    return () => document.removeEventListener('fullscreenchange', syncFullscreen);
+  }, []);
   const seq = useRef(0);
   const dismiss = useCallback((id: number) => setItems((list) => list.filter((t) => t.id !== id)), []);
   const show = useCallback<ToastApi['show']>(
@@ -44,32 +51,35 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     [dismiss],
   );
   const api = useMemo(() => ({ show }), [show]);
+  const toasts = (
+    <div className="toasts" aria-live="polite" aria-label="Messages" role="region">
+      {items.map((t) => (
+        <div key={t.id} className={cx('toast', `toast--${t.tone}`)} role={t.tone === 'error' ? 'alert' : 'status'}>
+          <Icon name={t.tone === 'error' ? 'alert' : t.tone === 'success' ? 'check' : 'info'} size={18} />
+          <span className="toast__text">{t.message}</span>
+          {t.action ? (
+            <button
+              type="button"
+              className="toast__action"
+              onClick={() => {
+                t.action?.onClick();
+                dismiss(t.id);
+              }}
+            >
+              {t.action.label}
+            </button>
+          ) : null}
+          <button type="button" className="toast__close" aria-label="Dismiss" onClick={() => dismiss(t.id)}>
+            <Icon name="x" size={14} />
+          </button>
+        </div>
+      ))}
+    </div>
+  );
   return (
     <ToastContext.Provider value={api}>
       {children}
-      <div className="toasts" aria-live="polite" aria-label="Messages" role="region">
-        {items.map((t) => (
-          <div key={t.id} className={cx('toast', `toast--${t.tone}`)} role={t.tone === 'error' ? 'alert' : 'status'}>
-            <Icon name={t.tone === 'error' ? 'alert' : t.tone === 'success' ? 'check' : 'info'} size={18} />
-            <span className="toast__text">{t.message}</span>
-            {t.action ? (
-              <button
-                type="button"
-                className="toast__action"
-                onClick={() => {
-                  t.action?.onClick();
-                  dismiss(t.id);
-                }}
-              >
-                {t.action.label}
-              </button>
-            ) : null}
-            <button type="button" className="toast__close" aria-label="Dismiss" onClick={() => dismiss(t.id)}>
-              <Icon name="x" size={14} />
-            </button>
-          </div>
-        ))}
-      </div>
+      {fullscreenRoot ? createPortal(toasts, fullscreenRoot) : toasts}
     </ToastContext.Provider>
   );
 }
