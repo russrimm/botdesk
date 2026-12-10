@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-import { screen, within } from '@testing-library/react';
+import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ComputerRecord } from '@botdesk/shared';
 import { DEFAULT_NETWORK_POLICY } from '@botdesk/shared';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ledger, scout, screen as screenState, user as userFixture } from '../../../test/fixtures';
 import { byId, renderApp } from '../../../test/helpers';
 import { ComputerPanel } from './ComputerPanel';
@@ -19,7 +19,92 @@ const computer = (extra: Partial<ComputerRecord> = {}): ComputerRecord => ({
 
 const ledgerScreen = screenState({ id: 'scr_ledger', botId: ledger.id, label: 'Ledger’s screen', controller: 'agent' });
 
+function fullscreenApi(panel: Element) {
+  let current: Element | null = null;
+  const change = (element: Element | null): void => {
+    current = element;
+    document.dispatchEvent(new Event('fullscreenchange'));
+  };
+  const enter = vi.fn(async () => change(panel));
+  const exit = vi.fn(async () => change(null));
+  Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => current });
+  Object.defineProperty(document, 'exitFullscreen', { configurable: true, value: exit });
+  Object.defineProperty(panel, 'requestFullscreen', { configurable: true, value: enter });
+  return { enter, exit };
+}
+
+afterEach(() => {
+  Reflect.deleteProperty(document, 'fullscreenElement');
+  Reflect.deleteProperty(document, 'exitFullscreen');
+});
+
 describe('ComputerPanel', () => {
+  it('maximizes and restores the same live screen without losing human control or reconnecting', async () => {
+    const user = userEvent.setup();
+    const view = renderApp(<ComputerPanel />, {
+      state: { bots: byId([scout]), computer: computer(), screens: byId([screenState({ controller: 'human' })]) },
+    });
+    const panel = view.container.querySelector('.cpanel')!;
+    const api = fullscreenApi(panel);
+    const canvas = screen.getByRole('img', { name: /Live view/ });
+    await user.click(screen.getByRole('button', { name: 'Maximize computer' }));
+    expect(api.enter).toHaveBeenCalledOnce();
+    expect(document.fullscreenElement).toBe(panel);
+    expect(screen.getByRole('button', { name: 'Restore computer' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByText('You have control')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /done/i })).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Restore computer' }));
+    expect(api.exit).toHaveBeenCalledOnce();
+    expect(screen.getByRole('button', { name: 'Maximize computer' }).getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByRole('img', { name: /Live view/ })).toBe(canvas);
+    expect(view.screenSockets).toHaveLength(1);
+    expect(view.screenSockets[0]?.closed).toBe(false);
+  });
+
+  it('keeps the embedded viewer mounted and syncs the maximize button when the browser exits fullscreen', async () => {
+    const user = userEvent.setup();
+    const view = renderApp(<ComputerPanel />, {
+      state: {
+        bots: byId([scout]),
+        computer: computer({ embed: { kind: 'iframe', url: 'https://live.example.com/session/42' } }),
+        screens: byId([screenState()]),
+      },
+    });
+    const api = fullscreenApi(view.container.querySelector('.cpanel')!);
+    const frame = screen.getByTitle('Scout’s screen (embedded live view)');
+    await user.click(screen.getByRole('button', { name: 'Maximize computer' }));
+    expect(screen.getByRole('button', { name: 'Take control' })).toBeTruthy();
+    await act(() => api.exit());
+    expect(screen.getByRole('button', { name: 'Maximize computer' })).toBeTruthy();
+    expect(screen.getByTitle('Scout’s screen (embedded live view)')).toBe(frame);
+  });
+
+  it('reports a fullscreen request failure without pretending the computer is maximized', async () => {
+    const user = userEvent.setup();
+    const view = renderApp(<ComputerPanel />, { state: { computer: computer() } });
+    const api = fullscreenApi(view.container.querySelector('.cpanel')!);
+    api.enter.mockRejectedValueOnce(new Error('Fullscreen permission denied'));
+    await user.click(screen.getByRole('button', { name: 'Maximize computer' }));
+    expect(await screen.findByText('Fullscreen permission denied')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Restore computer' })).toBeNull();
+  });
+
+  it('keeps take-control errors inside the fullscreen panel', async () => {
+    const user = userEvent.setup();
+    const view = renderApp(<ComputerPanel />, {
+      state: { bots: byId([scout]), computer: computer(), screens: byId([screenState()]) },
+      handlers: { 'POST /api/screens/:screenId/take-control': () => { throw new Error('Control is unavailable'); } },
+    });
+    const panel = view.container.querySelector('.cpanel')!;
+    fullscreenApi(panel);
+    await user.click(screen.getByRole('button', { name: 'Maximize computer' }));
+    await user.click(screen.getByRole('button', { name: 'Take control' }));
+    const error = await screen.findByText('Control is unavailable');
+    expect(panel.contains(error)).toBe(true);
+    await user.click(screen.getByRole('button', { name: 'Restore computer' }));
+    expect(panel.contains(screen.getByText('Control is unavailable'))).toBe(false);
+  });
+
   it('shows a skeleton until the computer is known', () => {
     const { container } = renderApp(<ComputerPanel />);
     expect(container.querySelector('.skeleton')).toBeTruthy();

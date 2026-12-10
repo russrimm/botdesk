@@ -1,10 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ComputerRecord } from '@botdesk/shared';
 import { friendlyError } from '../../api/client';
 import { BACKEND_INFO } from '../../lib/describe';
 import { Link } from '../../router';
 import { useActions, useSelector } from '../../store/context';
-import { Button, Chip, SelectInput } from '../../ui/controls';
+import { Button, Chip, IconButton, SelectInput } from '../../ui/controls';
 import { EmptyState, Skeleton, useToast } from '../../ui/feedback';
 import { ControlBar } from './ControlBar';
 import { ControllerBadge, ScreenViewer } from './ScreenViewer';
@@ -64,6 +64,14 @@ export function ComputerPanel() {
   const actions = useActions();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
+  const [maximized, setMaximized] = useState(false);
+  const panelRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const syncFullscreen = (): void => setMaximized(Boolean(panelRef.current && document.fullscreenElement === panelRef.current));
+    document.addEventListener('fullscreenchange', syncFullscreen);
+    return () => document.removeEventListener('fullscreenchange', syncFullscreen);
+  }, []);
 
   const list = useMemo(() => Object.values(screens).sort((a, b) => a.label.localeCompare(b.label)), [screens]);
   const preferredBot = lastConversation?.startsWith('/bots/') ? decodeURIComponent(lastConversation.slice(6)) : undefined;
@@ -80,9 +88,18 @@ export function ComputerPanel() {
     }
   };
 
+  const toggleMaximized = async (): Promise<void> => {
+    if (document.fullscreenElement === panelRef.current) {
+      await document.exitFullscreen();
+    } else {
+      if (!panelRef.current?.requestFullscreen) throw new Error('Maximizing the computer is not supported in this browser.');
+      await panelRef.current.requestFullscreen();
+    }
+  };
+
   if (!computer) {
     return (
-      <div className="cpanel">
+      <div ref={panelRef} className="cpanel">
         <Skeleton height={220} radius={16} />
       </div>
     );
@@ -91,13 +108,20 @@ export function ComputerPanel() {
   const backend = BACKEND_INFO[computer.backend];
 
   return (
-    <div className="cpanel">
+    <div ref={panelRef} className="cpanel">
       <div className="cpanel__head">
         <div className="cpanel__titles">
           <span className="cpanel__backend truncate">{backend.label}</span>
           {computer.detail ? <span className="cpanel__detail truncate">{computer.detail}</span> : null}
         </div>
         <Chip tone={STATE_TONE[computer.state]}>{STATE_LABEL[computer.state]}</Chip>
+        <IconButton
+          icon={maximized ? 'restore' : 'maximize'}
+          label={maximized ? 'Restore computer' : 'Maximize computer'}
+          aria-pressed={maximized}
+          disabled={busy}
+          onClick={() => void run(toggleMaximized)}
+        />
       </div>
 
       {list.length > 1 && computer.state === 'running' ? (
