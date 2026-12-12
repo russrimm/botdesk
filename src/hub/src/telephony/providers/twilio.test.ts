@@ -1009,6 +1009,8 @@ describe('a call from placement to hang-up (fake carrier -> hub)', () => {
     await call.hangUp();
     expect(call.hungUpByHub).toBe(false);
     expect(call.stream?.open).toBe(false);
+    // The close code arrives with the close handshake, not with the `completed` callback.
+    await call.stream?.waitFor((stream) => stream.closeCode !== undefined);
     expect(call.stream?.closeCode).toBe(1000);
     await until(() => hub.log.events.stops === 1, 'stop');
     expect(call.status).toBe('completed');
@@ -1071,7 +1073,7 @@ describe('a call from placement to hang-up (fake carrier -> hub)', () => {
     hub.log.acceptStreams = false;
     for (const token of ['not-the-token', null]) {
       const rogue = await call.connectStream({ token });
-      await rogue.waitFor((s) => !s.open);
+      await rogue.waitFor((s) => s.closeCode !== undefined);
       expect(rogue.closeCode).toBe(1008);
     }
     expect(hub.log.events.starts.map((start) => start.parameters['token'])).toEqual(['not-the-token', undefined]);
