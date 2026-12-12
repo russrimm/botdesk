@@ -335,6 +335,120 @@
   font-weight: 700;
 }
 
+/* settings: phone calls */
+.phonecard {
+  gap: 16px;
+}
+
+.phonecard__heading {
+  font: 700 15px/1.35 var(--font-body);
+  letter-spacing: 0;
+}
+
+.phonecard__notes {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  color: var(--ink-2);
+  font-size: 14px;
+  list-style: none;
+}
+
+.phonecard__notes li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.phonecard__notes svg {
+  flex: none;
+  margin-top: 3px;
+  color: var(--ink-3);
+}
+
+/* The switch keeps its look and gets a thumb-sized hit area. */
+.phonecard .switch::after {
+  position: absolute;
+  inset: -9px -6px;
+  content: '';
+}
+
+.disclosure {
+  display: grid;
+  gap: 8px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+
+.disclosure__text {
+  margin: 0;
+  font-size: 15.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.disclosure .subtle {
+  margin: 0;
+  font-size: 13.5px;
+}
+
+.numbers {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.numbers li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 4px 4px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  overflow-wrap: anywhere;
+}
+
+.numbers__add .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.devbox {
+  display: grid;
+  gap: 8px;
+  padding: 14px 16px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius);
+}
+
+.devbox p {
+  margin: 0;
+}
+
+@media (max-width: 520px) {
+  /* Touch targets on a phone: at least 44px, and 16px text so the keyboard does not zoom the page. */
+  .phonecard .check,
+  .phonecard .btn,
+  .phonecard .input {
+    min-height: 44px;
+  }
+
+  .phonecard .btn--icon.btn--sm {
+    width: 44px;
+  }
+
+  .phonecard .input {
+    font-size: 16px;
+  }
+}
+
 /* notifications */
 .notif {
   width: 100%;

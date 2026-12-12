@@ -14,6 +14,8 @@ import type {
   MemoryEntry,
   Message,
   MessagePart,
+  PhoneCall,
+  PhoneTranscriptEntry,
   Recording,
   Routine,
   RoutineRun,
@@ -28,7 +30,7 @@ import type {
   UserSettings,
   VaultItemMeta,
 } from '@botdesk/shared';
-import { DEFAULT_NETWORK_POLICY, newId } from '@botdesk/shared';
+import { DEFAULT_NETWORK_POLICY, defaultPhoneSettings, newId } from '@botdesk/shared';
 
 export const ago = (minutes: number): string => new Date(Date.now() - minutes * 60_000).toISOString();
 export const fromNow = (minutes: number): string => new Date(Date.now() + minutes * 60_000).toISOString();
@@ -58,6 +60,7 @@ export class MockHub {
     defaultBackend: 'mock',
     networkPolicy: { ...DEFAULT_NETWORK_POLICY },
     facts: { name: 'Alex Rivera' },
+    phone: defaultPhoneSettings(),
   };
   mail: MailAddress | null = { userId: 'user_dev', address: 'alex@mail.botdesk.local', claimedAt: ago(60 * 24 * 9) };
 
@@ -87,6 +90,8 @@ export class MockHub {
   auditLog: AuditEvent[] = [];
   memory = new Map<Id, MemoryEntry>();
   recordings = new Map<Id, Recording>();
+  calls = new Map<Id, PhoneCall>();
+  callTranscripts = new Map<Id, PhoneTranscriptEntry[]>();
   computer!: ComputerRecord;
   screens = new Map<Id, ScreenState>();
   files = new Map<string, StoredFile>();
@@ -272,6 +277,21 @@ export class MockHub {
     this.recordings.set(recording.id, recording);
     this.emit({ type: 'recording.updated', recording });
     return recording;
+  }
+
+  setCall(call: PhoneCall): PhoneCall {
+    this.calls.set(call.id, call);
+    this.emit({ type: 'call.updated', call });
+    return call;
+  }
+
+  /** One more line of a call's transcript (`seq` starts at 1). */
+  say(callId: Id, speaker: PhoneTranscriptEntry['speaker'], text: string): PhoneTranscriptEntry {
+    const lines = this.callTranscripts.get(callId) ?? [];
+    const entry: PhoneTranscriptEntry = { seq: lines.length + 1, at: new Date().toISOString(), speaker, text };
+    this.callTranscripts.set(callId, [...lines, entry]);
+    this.emit({ type: 'call.transcript', callId, entry });
+    return entry;
   }
 
   snapshot(): { computer: ComputerRecord; screens: ScreenState[] } {

@@ -1,6 +1,8 @@
 // The BotDesk hub container app (API + realtime + orchestrator + PWA host).
-//   - 0.5 vCPU / 1 GiB, exactly one replica (the scheduler runs in-process)
-//   - external ingress on the hub port; Container Apps authentication (Entra) in front of it
+//   - 0.5 vCPU / 1 GiB, exactly one replica (the scheduler runs in-process, and so does every live phone call)
+//   - external ingress on the hub port, transport auto (WebSockets: the live view, and the carrier's media stream for phone
+//     calls); Container Apps authentication (Entra) in front of it
+//   - phone calls (enableVoiceCalls, off by default): the voice settings, and the Twilio auth token as a Key Vault reference
 //   - user-assigned identity: pulls from ACR and reads Key Vault secret references; the hub uses the same identity for
 //     Cosmos DB, Key Vault, Storage, Foundry, Sandboxes and the session pool
 // First provision uses a public placeholder image; `azd deploy` replaces it. When the app already exists (azd sets
@@ -25,6 +27,22 @@ param exists bool = false
 @description('Container image to run: the currently deployed image, or the public placeholder for the first provision.')
 param image string
 param targetPort int = 8787
+
+// ---- WebSocket guards (the carrier's media stream is a WebSocket; docs/INFRA.md section 10) -------------------------
+// Both are pinned by @allowed and main.bicep passes literals, so editing either value fails `az bicep build` in CI. This guards
+// what the template controls. It does not prove that Container Apps keeps a WebSocket open for a whole call: that is checked
+// at run time (scripts/live-voice-check.mjs).
+@allowed([
+  true
+])
+@description('Ingress must stay external: the carrier calls the hub from the internet (status callbacks, answering-machine verdicts, the media-stream WebSocket).')
+param ingressExternal bool = true
+@allowed([
+  'auto'
+  'http'
+])
+@description('Ingress transport. Keep auto (the default; Learn lists WebSocket support for HTTP ingress) or http. Not http2: Learn describes it as HTTP/2 end to end for gRPC and does not say WebSocket upgrades work over it.')
+param ingressTransport string = 'auto'
 
 // ---- Wiring from the other modules ----------------------------------------------------------------------------
 param keyVaultEndpoint string
@@ -104,11 +122,62 @@ param vapidPublicKey string = ''
 @description('VAPID subject (mailto: or https: URL). Defaults to the hub URL.')
 param vapidSubject string = ''
 
+// ---- Voice calls: outbound phone calls (docs/VOICE-CALLS.md) --------------------------------------------------------
+// Nothing below is declared unless enableVoiceCalls is true, so an existing deployment keeps exactly the same environment.
+// Optional values are emitted only when set. Numeric limits use 0 for "keep the hub's default"; the hub validates every value
+// when it starts, and a bad one stops the new revision from starting (the previous revision keeps serving).
+@description('True turns on outbound phone calls: VOICE_CALLS_ENABLED=true, the settings below and TWILIO_AUTH_TOKEN as a Key Vault secret reference. The Key Vault secret twilio-auth-token must exist before this is true (the template never takes the token as a parameter), and the hub must stay a single replica.')
+param enableVoiceCalls bool = false
+@description('Twilio account SID (TWILIO_ACCOUNT_SID). An identifier, not a credential: the auth token is the credential and lives only in Key Vault.')
+param twilioAccountSid string = ''
+@description('The Twilio number calls are placed from, in E.164 (TWILIO_FROM_NUMBER).')
+param twilioFromNumber string = ''
+@description('Realtime endpoint (VOICE_REALTIME_ENDPOINT), for example https://<account>.openai.azure.com. Empty: the hub uses FOUNDRY_ENDPOINT.')
+param voiceRealtimeEndpoint string = ''
+@description('Name of the realtime model deployment (VOICE_REALTIME_DEPLOYMENT). The template never creates it.')
+param voiceRealtimeDeployment string = ''
+@description('Name of a transcription deployment (VOICE_TRANSCRIPTION_DEPLOYMENT). Without it only the assistant side of a call is transcribed.')
+param voiceTranscriptionDeployment string = ''
+@allowed([
+  'g711_ulaw'
+  'pcm16'
+])
+@description('Audio format asked of the model (VOICE_REALTIME_AUDIO): g711_ulaw passes the carrier audio straight through, pcm16 is 24 kHz PCM resampled in the hub.')
+param voiceRealtimeAudio string = 'g711_ulaw'
+@description('Voice name (VOICE_REALTIME_VOICE). Empty: the hub default.')
+param voiceRealtimeVoice string = ''
+@description('Microsoft Entra token scope for the realtime endpoint (VOICE_REALTIME_TOKEN_SCOPE). Empty: the hub default.')
+param voiceRealtimeTokenScope string = ''
+@description('Calling codes the hub allows, comma-separated and without "+" (VOICE_ALLOWED_COUNTRIES). 1 is the United States and Canada.')
+param voiceAllowedCountries string = '1'
+@minValue(0)
+@maxValue(30)
+@description('Longest call the hub allows, in minutes (VOICE_MAX_CALL_MINUTES): 1 to 30, or 0 for the hub default.')
+param voiceMaxCallMinutes int = 0
+@minValue(0)
+@maxValue(100)
+@description('Calls per user per rolling 24 hours (VOICE_MAX_CALLS_PER_DAY): 1 to 100, or 0 for the hub default.')
+param voiceMaxCallsPerDay int = 0
+@minValue(0)
+@maxValue(1000)
+@description('Estimated spend cap per user per rolling 24 hours, whole USD (VOICE_DAILY_SPEND_CAP_USD): 1 to 1000, or 0 for the hub default.')
+param voiceDailySpendCapUsd int = 0
+@minValue(0)
+@maxValue(1800)
+@description('Longest a call may stay on hold, in seconds (VOICE_MAX_HOLD_SECONDS): 30 to 1800, or 0 for the hub default.')
+param voiceMaxHoldSeconds int = 0
+
 var fqdn = '${name}.${environmentDefaultDomain}'
 var publicBaseUrl = 'https://${fqdn}'
 var vapidSecretName = 'vapid-private-key'
+var twilioSecretName = 'twilio-auth-token'
 var hasEntra = !empty(entraClientId)
 var hasVapid = !empty(vapidPublicKey)
+
+// Exactly one replica, used for both minReplicas and maxReplicas. The routine scheduler runs inside the hub process, and phone
+// calls keep every live call in memory: the carrier's webhooks and media stream must reach the replica that holds the call, and
+// a second replica would not know it. Do not raise this, and keep activeRevisionsMode Single.
+var hubReplicaCount = 1
 
 var secrets = concat(
   hasEntra
@@ -128,8 +197,44 @@ var secrets = concat(
           identity: identityId
         }
       ]
+    : [],
+  // The Twilio auth token is never a parameter or a value in a file: the operator stores it in Key Vault first
+  // (docs/VOICE-CALLS.md), and Container Apps resolves this reference with the hub identity (Key Vault Secrets User).
+  enableVoiceCalls
+    ? [
+        {
+          name: twilioSecretName
+          keyVaultUrl: '${keyVaultEndpoint}secrets/${twilioSecretName}'
+          identity: identityId
+        }
+      ]
     : []
 )
+
+// Voice calls: the master switch, the token as a secret reference, and the settings that are set.
+var voiceEnv = enableVoiceCalls
+  ? concat(
+      [
+        { name: 'VOICE_CALLS_ENABLED', value: 'true' }
+        { name: 'TWILIO_AUTH_TOKEN', secretRef: twilioSecretName }
+        { name: 'VOICE_REALTIME_AUDIO', value: voiceRealtimeAudio }
+        { name: 'VOICE_ALLOWED_COUNTRIES', value: voiceAllowedCountries }
+      ],
+      empty(twilioAccountSid) ? [] : [{ name: 'TWILIO_ACCOUNT_SID', value: twilioAccountSid }],
+      empty(twilioFromNumber) ? [] : [{ name: 'TWILIO_FROM_NUMBER', value: twilioFromNumber }],
+      empty(voiceRealtimeEndpoint) ? [] : [{ name: 'VOICE_REALTIME_ENDPOINT', value: voiceRealtimeEndpoint }],
+      empty(voiceRealtimeDeployment) ? [] : [{ name: 'VOICE_REALTIME_DEPLOYMENT', value: voiceRealtimeDeployment }],
+      empty(voiceTranscriptionDeployment)
+        ? []
+        : [{ name: 'VOICE_TRANSCRIPTION_DEPLOYMENT', value: voiceTranscriptionDeployment }],
+      empty(voiceRealtimeVoice) ? [] : [{ name: 'VOICE_REALTIME_VOICE', value: voiceRealtimeVoice }],
+      empty(voiceRealtimeTokenScope) ? [] : [{ name: 'VOICE_REALTIME_TOKEN_SCOPE', value: voiceRealtimeTokenScope }],
+      voiceMaxCallMinutes == 0 ? [] : [{ name: 'VOICE_MAX_CALL_MINUTES', value: string(voiceMaxCallMinutes) }],
+      voiceMaxCallsPerDay == 0 ? [] : [{ name: 'VOICE_MAX_CALLS_PER_DAY', value: string(voiceMaxCallsPerDay) }],
+      voiceDailySpendCapUsd == 0 ? [] : [{ name: 'VOICE_DAILY_SPEND_CAP_USD', value: string(voiceDailySpendCapUsd) }],
+      voiceMaxHoldSeconds == 0 ? [] : [{ name: 'VOICE_MAX_HOLD_SECONDS', value: string(voiceMaxHoldSeconds) }]
+    )
+  : []
 
 // Optional values are emitted only when set: the hub validates URLs and rejects empty strings.
 var env = concat(
@@ -184,7 +289,8 @@ var env = concat(
         { name: 'VAPID_PRIVATE_KEY', secretRef: vapidSecretName }
         { name: 'VAPID_SUBJECT', value: empty(vapidSubject) ? publicBaseUrl : vapidSubject }
       ]
-    : []
+    : [],
+  voiceEnv
 )
 
 // The hub image is only probed once a real image is deployed; the placeholder does not serve /api/health.
@@ -226,12 +332,14 @@ resource app 'Microsoft.App/containerApps@2026-01-01' = {
     environmentId: environmentId
     workloadProfileName: 'Consumption'
     configuration: {
+      // Single revision mode still starts the new revision before it stops the old one (Learn: zero-downtime deployment), so a
+      // deployment briefly runs two replicas and the old one gets SIGTERM, which hangs up its live calls. Do not deploy during a call.
       activeRevisionsMode: 'Single'
       maxInactiveRevisions: 5
       ingress: {
-        external: true
+        external: ingressExternal
         targetPort: targetPort
-        transport: 'auto'
+        transport: ingressTransport
         allowInsecure: false
       }
       registries: [
@@ -256,8 +364,8 @@ resource app 'Microsoft.App/containerApps@2026-01-01' = {
         }
       ]
       scale: {
-        minReplicas: 1
-        maxReplicas: 1
+        minReplicas: hubReplicaCount
+        maxReplicas: hubReplicaCount
       }
     }
   }

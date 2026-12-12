@@ -8,6 +8,7 @@ import { Button, Chip } from '../../ui/controls';
 import { Icon, type IconName } from '../../ui/Icon';
 import { Dialog } from '../../ui/overlay';
 import { ApprovalCard } from '../cards/ApprovalCard';
+import { CallCard } from '../cards/CallCard';
 import { DraftCard } from '../cards/DraftCard';
 import { SecureFormCard } from '../cards/SecureFormCard';
 import { SuggestionCard } from '../cards/SuggestionCard';
@@ -189,6 +190,8 @@ export function PartView({ part, message, own }: { part: MessagePart; message: M
       return <DraftCard draftId={part.draftId} />;
     case 'suggestion':
       return <SuggestionCard suggestionId={part.suggestionId} />;
+    case 'call':
+      return <CallCard callId={part.callId} messageId={message.id} />;
     case 'voice_memo':
       return <VoiceMemoPart part={part} />;
     default:

@@ -7,6 +7,7 @@ A reference implementation of **persistent-computer AI bots**: the Grok Bot feat
 - **Sign in without exposing credentials.** A write-only vault, domain-bound fill, one-time codes, secure forms, and a human **take-over** for SSO, passkeys and CAPTCHAs.
 - **Safe by default.** Auto Review gates consequential actions, approval cards ask before anything is sent, paid or deleted, web content is never treated as instructions, and routines draft instead of sending.
 - **Everywhere.** A responsive, installable PWA with push notifications; a hub you can run locally or deploy to Azure Container Apps with `azd`.
+- **Phone calls (optional, off by default).** A Bot can call a business through Twilio and a speech-to-speech model: it waits on hold, presses menu keys, shows a live transcript, asks you in the middle of the call, and always says it is an AI. Built and tested against fakes only; nothing has run against a real carrier, model or phone. See [`docs/VOICE-CALLS.md`](docs/VOICE-CALLS.md).
 
 How each Grok Bot capability maps to this repository and to Microsoft services is in [`docs/PARITY.md`](docs/PARITY.md), including what was verified and what was not.
 
@@ -76,6 +77,7 @@ scripts\wsl-status.ps1 ; scripts\wsl-stop.ps1 ; scripts\wsl-remove.ps1 -Yes
 | `node scripts/live-e2e.mjs --start` | **Live** scenarios with the real model and Chromium: sign-in with a vault password and TOTP, approval before a consequential click, human take-over, a prompt-injection page, research, and a secret-leak scan. Needs `FOUNDRY_ENDPOINT` and `az login`. |
 | `node scripts/live-e2e.mjs --start --suite wsl` | The same idea on the WSL2 Linux desktop: a shell command, a real desktop app (xterm), the web from a headed browser. |
 | `npm run test:wsl -w @botdesk/computer-server` | The computer-server against the real distro (builds the bundle first). |
+| `npx vitest run src/hub/src/telephony` | The phone-call bridge against the fake carrier and the fake Realtime server (no account, network or phone). Part of `npm test`. See [`docs/VOICE-CALLS.md`](docs/VOICE-CALLS.md). |
 
 CI runs lint, type checks, non-browser unit tests, and Bicep validation on PRs and
 pushes to `main`. The complete test suite (including real Chromium), production
@@ -96,6 +98,8 @@ azd env new botdesk-dev
 azd up        # creates billable resources: read docs/INFRA.md section 5 first
 ```
 
+Phone calls are an optional extra (`ENABLE_VOICE_CALLS`, off by default) that needs a Twilio account, a realtime model deployment and a Key Vault secret first; `docs/INFRA.md` section 10 and [`docs/VOICE-CALLS.md`](docs/VOICE-CALLS.md) have the steps.
+
 ## Repository layout
 
 | Path | What it is |
@@ -104,7 +108,7 @@ azd up        # creates billable resources: read docs/INFRA.md section 5 first
 | `src/agent` | The Bot runtime: planner, computer-use loop, tools, Auto Review, memory and skills. Talks to the world only through ports. |
 | `src/computer-core` | `Computer` backends and client adapters, secure fill, domain binding, network policy, extraction. |
 | `src/computer-server` | The HTTP server that runs inside a Linux desktop computer, its Dockerfile, and the WSL2 scripts. |
-| `src/hub` | API, realtime, stores, vault, approvals, routines, connectors, mail, push; implements the agent's ports. |
+| `src/hub` | API, realtime, stores, vault, approvals, routines, connectors, mail, push, phone calls (`src/hub/src/telephony`); implements the agent's ports. |
 | `src/web` | The PWA. |
 | `tests/demo-site`, `tests/e2e` | A local fixture site (login, TOTP, consequential actions, research, injection) and the Playwright suite. |
 | `infra`, `azure.yaml`, `scripts` | Bicep, azd configuration, hooks, build and WSL scripts, the live driver. |
@@ -119,12 +123,13 @@ azd up        # creates billable resources: read docs/INFRA.md section 5 first
 | [`docs/SECURITY.md`](docs/SECURITY.md) | Threat model, controls, and what is deliberately not protected. |
 | [`docs/RUNBOOK.md`](docs/RUNBOOK.md) | Operating it: start, stop, recover, rotate, and what to check when something is wrong. |
 | [`docs/INFRA.md`](docs/INFRA.md) | The Azure deployment. |
+| [`docs/VOICE-CALLS.md`](docs/VOICE-CALLS.md) | Phone calls: what is built, the decisions (Twilio, the Realtime protocol), setup, safety rules, cost model, privacy, and what has and has not been verified. |
 | [`docs/COMPUTER-SERVER.md`](docs/COMPUTER-SERVER.md), [`docs/BACKENDS-MICROSOFT.md`](docs/BACKENDS-MICROSOFT.md) | The computer backends. |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | What is out of scope and what to do next. |
 | [`docs/BUILD-RULES.md`](docs/BUILD-RULES.md) | Engineering conventions. |
 
 ## Responsible use
 
-Bots sign in to real accounts and act on them. Automating a site can violate its terms, and sites will block or challenge automation: the take-over path exists for that. Start with accounts and data you can afford to lose, keep **Ask first** rules for anything that sends, buys, deletes or shares, and read `docs/SECURITY.md` before giving a Bot access to anything that matters.
+Bots sign in to real accounts and act on them. Automating a site can violate its terms, and sites will block or challenge automation: the take-over path exists for that. Start with accounts and data you can afford to lose, keep **Ask first** rules for anything that sends, buys, deletes or shares, and read `docs/SECURITY.md` before giving a Bot access to anything that matters. A phone call is a conversation with a real person: the consent, recording and automated-call rules that apply to you are yours to check (`docs/VOICE-CALLS.md` section 10).
 
 US English throughout.

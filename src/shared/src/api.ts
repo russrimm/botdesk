@@ -25,6 +25,8 @@ import type {
   MemoryEntry,
   MemoryKind,
   Message,
+  PhoneCall,
+  PhoneTranscriptEntry,
   Recording,
   Routine,
   RoutineRun,
@@ -42,6 +44,7 @@ import type {
   VaultItemPatch,
 } from './domain';
 import type { Id } from './ids';
+import type { PhoneRates } from './phone';
 
 export interface Ok {
   ok: true;
@@ -146,6 +149,33 @@ export interface HealthResponse {
   devMode: boolean;
   backend: BackendKind;
   model: { configured: boolean; deployment?: string; mode: 'foundry' | 'scripted' };
+}
+
+/** What this hub can do about phone calls, for the settings card. It names settings, never their values. */
+export interface PhoneConfig {
+  /** The hub can place calls right now: turned on, with a carrier and a voice model configured. */
+  available: boolean;
+  /** Settings the hub still needs (only when it is not available). */
+  missing?: string[];
+  /** Another reason it is not available. */
+  reason?: string;
+  carrier: string;
+  /** The countries this hub allows. A user's own list is a subset. */
+  allowedCountries: { code: string; name: string }[];
+  /** The first thing the assistant says on every answered call. It is fixed in code: no setting or Bot instruction changes or removes it. */
+  disclosure: string;
+  limits: {
+    /** The hard ceiling for `maxMinutesPerCall`. */
+    maxMinutesPerCall: number;
+    maxCallsPerDay: number;
+    dailySpendCapUsd: number;
+    askOwnerTimeoutSeconds: number;
+    maxHoldSeconds: number;
+  };
+  /** The estimated rates behind every cost shown. */
+  rates: PhoneRates;
+  /** What this user has used in the last 24 hours (an estimate). */
+  usage: { callsPlaced: number; estimatedSpendUsd: number };
 }
 
 export interface ApiEndpoints {
@@ -303,6 +333,17 @@ export interface ApiEndpoints {
   'GET /api/push/vapid-key': { res: { publicKey: string | null } };
   'POST /api/push/subscribe': { req: PushSubscriptionInput; res: Ok };
 
+  // -- phone calls ------------------------------------------------------------
+  'GET /api/phone/config': { res: PhoneConfig };
+  'GET /api/calls': { query: { limit?: string; botId?: string }; res: { calls: PhoneCall[] } };
+  'GET /api/calls/:callId': { res: { call: PhoneCall; transcript: PhoneTranscriptEntry[] } };
+  /** Hang up now. */
+  'POST /api/calls/:callId/hangup': { res: { call: PhoneCall } };
+  /** Answer the question the voice model asked in the middle of the call. */
+  'POST /api/calls/:callId/answer': { req: { questionId: Id; answer: string }; res: { call: PhoneCall } };
+  /** Dev only: plays a scripted call (fake carrier and fake model) so the UI can be watched without a real call. */
+  'POST /api/dev/phone/demo': { req: { botId?: Id }; res: { ok: true; botId: Id } };
+
   // -- audit ------------------------------------------------------------------
   'GET /api/audit': { query: { limit?: string; botId?: string }; res: { events: AuditEvent[] } };
 }
@@ -323,5 +364,8 @@ export function parseEndpoint(endpoint: string): { method: string; path: string 
  *   POST /hooks/:routineId   Authorization: Bearer <routine webhook key>   body: any JSON  -> 202 { accepted: true, runId }
  *   GET  /api/connectors/oauth/callback?code&state  (browser redirect target)
  *   GET  /files/:id                                   attachment / thumbnail download (signed, per-user)
+ *   POST /hooks/telephony/status/:callId              carrier call-status callback (signed by the carrier)
+ *   POST /hooks/telephony/amd/:callId                 carrier answering-machine verdict (signed by the carrier)
+ *   GET  /hooks/telephony/stream/:callId              WebSocket: the carrier's media stream (signed handshake + per-call token)
  */
 export const WEBHOOK_PATH_PREFIX = '/hooks/';

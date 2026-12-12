@@ -11,6 +11,7 @@ export const ALWAYS_ASK: ReadonlySet<ReviewCategory> = new Set<ReviewCategory>([
   'payment',
   'security_settings',
   'upload',
+  'phone_call',
 ]);
 
 const CATEGORY_WARNINGS: Partial<Record<ReviewCategory, ApprovalWarning[]>> = {
@@ -20,6 +21,7 @@ const CATEGORY_WARNINGS: Partial<Record<ReviewCategory, ApprovalWarning[]>> = {
   security_settings: ['security_settings'],
   publish: ['shares_data'],
   upload: ['shares_data'],
+  phone_call: ['shares_data'],
 };
 
 export type HardDenyCode =
@@ -229,6 +231,8 @@ export function labelOf(category: ReviewCategory): string {
       return 'Uploading a file';
     case 'terminal':
       return 'Running a command';
+    case 'phone_call':
+      return 'Placing a phone call';
     case 'automation':
       return 'Creating or changing an automation';
     case 'form_submit':

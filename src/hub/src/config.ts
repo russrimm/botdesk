@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { LIMITS, type BackendKind } from '@botdesk/shared';
+import { LIMITS, PHONE_COUNTRIES, Secret, type BackendKind, type PhoneRates } from '@botdesk/shared';
 
 export const BACKENDS = [
   'local-chromium',
@@ -109,7 +109,63 @@ const EnvSchema = z.object({
   WEB_SEARCH: z.enum(['duckduckgo', 'none']).default('duckduckgo'),
   /** `true` writes a dated work-log memory entry after each run that used tools (one extra cheap model call). */
   RUN_WORKLOG: z.string().optional(),
+  /** Master switch for outbound phone calls. Off by default; also needs a carrier and a realtime voice model (docs/VOICE-CALLS.md). */
+  VOICE_CALLS_ENABLED: z.string().optional(),
+  VOICE_CARRIER: z.enum(['twilio']).default('twilio'),
+  TWILIO_ACCOUNT_SID: z.string().regex(/^AC[0-9a-fA-F]{32}$/, 'must be a Twilio account SID (AC followed by 32 hex digits)').optional(),
+  /** Secret. In Azure it comes from a Key Vault secret reference; locally from `.env`. Never logged. */
+  TWILIO_AUTH_TOKEN: z.string().min(8).optional(),
+  /** The Twilio number calls are placed from (E.164). */
+  TWILIO_FROM_NUMBER: z.string().regex(/^\+[1-9]\d{7,14}$/, 'must be E.164, for example +15555550100').optional(),
+  /** Twilio REST base URL. Only tests and the dev demo change it, and only to a loopback address. */
+  TWILIO_API_BASE: z.string().url().default('https://api.twilio.com'),
+  /** Realtime voice model endpoint: a Foundry/Azure OpenAI resource. Defaults to `FOUNDRY_ENDPOINT`. */
+  VOICE_REALTIME_ENDPOINT: z.string().url().optional(),
+  /** The realtime deployment name (a GPT realtime model today, MAI Realtime 1 once the preview is registered). */
+  VOICE_REALTIME_DEPLOYMENT: z.string().optional(),
+  VOICE_REALTIME_TOKEN_SCOPE: z.string().default('https://cognitiveservices.azure.com/.default'),
+  VOICE_REALTIME_VOICE: z.string().min(1).default('alloy'),
+  /** `g711_ulaw` passes Twilio's audio straight through; `pcm16` is 24 kHz PCM, resampled in the hub. */
+  VOICE_REALTIME_AUDIO: z.enum(['g711_ulaw', 'pcm16']).default('g711_ulaw'),
+  /** Name of a transcription deployment (Azure needs one to transcribe the other party). Without it only the assistant's side is transcribed. */
+  VOICE_TRANSCRIPTION_DEPLOYMENT: z.string().optional(),
+  /** Calling codes the hub allows, comma-separated. Default `1` (United States and Canada). */
+  VOICE_ALLOWED_COUNTRIES: z.string().default('1'),
+  VOICE_MAX_CALL_MINUTES: z.coerce.number().int().min(1).max(LIMITS.phone.hardMaxMinutes).default(LIMITS.phone.hardMaxMinutes),
+  VOICE_MAX_CONCURRENT_CALLS: z.coerce.number().int().min(1).max(10).default(LIMITS.phone.maxConcurrentPerHub),
+  VOICE_MAX_CALLS_PER_DAY: z.coerce.number().int().min(1).max(100).default(LIMITS.phone.maxCallsPerDay),
+  VOICE_DAILY_SPEND_CAP_USD: z.coerce.number().min(0.5).max(1000).default(LIMITS.phone.dailySpendCapUsd),
+  VOICE_MAX_HOLD_SECONDS: z.coerce.number().int().min(30).max(1800).default(LIMITS.phone.maxHoldSeconds),
+  VOICE_RATE_CARRIER_PER_MINUTE: z.coerce.number().min(0).max(10).default(LIMITS.phone.rates.carrierPerMinute),
+  VOICE_RATE_MODEL_PER_MINUTE: z.coerce.number().min(0).max(10).default(LIMITS.phone.rates.modelPerMinute),
+  VOICE_RATE_AMD_PER_CALL: z.coerce.number().min(0).max(10).default(LIMITS.phone.rates.answeringMachinePerCall),
 });
+
+/** Outbound phone calls (docs/VOICE-CALLS.md). */
+export interface VoiceConfig {
+  enabled: boolean;
+  carrier: 'twilio';
+  twilio: { accountSid?: string; authToken?: Secret; fromNumber?: string; apiBase: string };
+  realtime: {
+    endpoint?: string;
+    deployment?: string;
+    tokenScope: string;
+    voice: string;
+    audio: 'g711_ulaw' | 'pcm16';
+    transcriptionDeployment?: string;
+  };
+  /** Calling codes without "+". A user's own list is a subset. */
+  allowedCountries: string[];
+  /** Hub ceilings: a user's settings can lower these, never raise them. */
+  limits: {
+    maxMinutesPerCall: number;
+    maxConcurrentPerHub: number;
+    maxCallsPerDay: number;
+    dailySpendCapUsd: number;
+    maxHoldSeconds: number;
+  };
+  rates: PhoneRates;
+}
 
 export interface HubConfig {
   home: string;
@@ -164,6 +220,8 @@ export interface HubConfig {
   webSearch: 'duckduckgo' | 'none';
   /** Write a work-log memory entry after runs that used tools. */
   worklog: boolean;
+  /** Outbound phone calls: off unless `VOICE_CALLS_ENABLED` and a carrier and voice model are configured. */
+  voice: VoiceConfig;
   /** `npm test` and fixtures: skip background timers and external IO. */
   testMode: boolean;
 }
@@ -195,6 +253,28 @@ export function parseHostList(value: string | undefined): string[] {
     .split(/[,\s]+/)
     .map((part) => part.trim())
     .filter(Boolean);
+}
+
+/** Calling codes from `VOICE_ALLOWED_COUNTRIES`; only codes the settings card knows are accepted. */
+export function parseCountryCodes(value: string): string[] {
+  const known = new Set(PHONE_COUNTRIES.map((c) => c.code));
+  const codes = value
+    .split(/[,\s]+/)
+    .map((part) => part.trim().replace(/^\+/, ''))
+    .filter(Boolean);
+  const unknown = codes.filter((code) => !known.has(code));
+  if (unknown.length > 0) {
+    throw new Error(`VOICE_ALLOWED_COUNTRIES: unsupported calling code(s) ${unknown.join(', ')}; use ${[...known].join(', ')}`);
+  }
+  return [...new Set(codes)];
+}
+
+/** The carrier API carries the account's credentials: anything but HTTPS is allowed only to this machine (tests and the demo). */
+function checkApiBase(base: string): string {
+  const url = new URL(base);
+  const loopback = ['127.0.0.1', '::1', '[::1]', 'localhost'].includes(url.hostname);
+  if (url.protocol !== 'https:' && !loopback) throw new Error('TWILIO_API_BASE must use https (http is allowed for localhost only)');
+  return base.replace(/\/+$/, '');
 }
 
 export function defaultHome(): string {
@@ -281,6 +361,37 @@ export function loadConfig(
     },
     webSearch: e.WEB_SEARCH,
     worklog: isTrue(e.RUN_WORKLOG),
+    voice: {
+      enabled: isTrue(e.VOICE_CALLS_ENABLED),
+      carrier: e.VOICE_CARRIER,
+      twilio: {
+        ...(e.TWILIO_ACCOUNT_SID ? { accountSid: e.TWILIO_ACCOUNT_SID } : {}),
+        ...(e.TWILIO_AUTH_TOKEN ? { authToken: new Secret(e.TWILIO_AUTH_TOKEN) } : {}),
+        ...(e.TWILIO_FROM_NUMBER ? { fromNumber: e.TWILIO_FROM_NUMBER } : {}),
+        apiBase: checkApiBase(e.TWILIO_API_BASE),
+      },
+      realtime: {
+        ...((e.VOICE_REALTIME_ENDPOINT ?? e.FOUNDRY_ENDPOINT) ? { endpoint: e.VOICE_REALTIME_ENDPOINT ?? e.FOUNDRY_ENDPOINT } : {}),
+        ...(e.VOICE_REALTIME_DEPLOYMENT ? { deployment: e.VOICE_REALTIME_DEPLOYMENT } : {}),
+        tokenScope: e.VOICE_REALTIME_TOKEN_SCOPE,
+        voice: e.VOICE_REALTIME_VOICE,
+        audio: e.VOICE_REALTIME_AUDIO,
+        ...(e.VOICE_TRANSCRIPTION_DEPLOYMENT ? { transcriptionDeployment: e.VOICE_TRANSCRIPTION_DEPLOYMENT } : {}),
+      },
+      allowedCountries: parseCountryCodes(e.VOICE_ALLOWED_COUNTRIES),
+      limits: {
+        maxMinutesPerCall: e.VOICE_MAX_CALL_MINUTES,
+        maxConcurrentPerHub: e.VOICE_MAX_CONCURRENT_CALLS,
+        maxCallsPerDay: e.VOICE_MAX_CALLS_PER_DAY,
+        dailySpendCapUsd: e.VOICE_DAILY_SPEND_CAP_USD,
+        maxHoldSeconds: e.VOICE_MAX_HOLD_SECONDS,
+      },
+      rates: {
+        carrierPerMinute: e.VOICE_RATE_CARRIER_PER_MINUTE,
+        modelPerMinute: e.VOICE_RATE_MODEL_PER_MINUTE,
+        answeringMachinePerCall: e.VOICE_RATE_AMD_PER_CALL,
+      },
+    },
     testMode: false,
   };
   return { ...config, ...overrides };

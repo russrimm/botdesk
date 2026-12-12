@@ -34,7 +34,7 @@ human to take over when a step can't be automated, and pause for approval before
 | `@botdesk/computer-core` | Computer backends + client adapters, secure fill, domain binding, network policy, extraction | `shared` |
 | `@botdesk/computer-server` | The HTTP server that runs **inside** a Linux desktop computer; Dockerfile; WSL setup | `shared`, `computer-core` |
 | `@botdesk/agent` | Bot runtime: CUA loop, planner, tools, Auto Review, memory/skills logic, model clients, **ports** | `shared`, `computer-core` |
-| `@botdesk/hub` | API, realtime, stores, vault, approvals, routines, connectors, mail, push; implements agent ports | all of the above |
+| `@botdesk/hub` | API, realtime, stores, vault, approvals, routines, connectors, mail, push, phone calls; implements agent ports | all of the above |
 | `@botdesk/web` | PWA client | `shared` (types only) |
 | `@botdesk/demo-site` | Local fixture site used by tests (login + TOTP, consequential actions, research pages, injection page) | none |
 | `tests/e2e` | Playwright end-to-end tests | whatever it needs |
@@ -103,13 +103,22 @@ controller = `human` (agent paused; frames stream; input events forwarded) → h
 **Teach by demonstration.** Start a recording on a screen (≤10 min): human takes control, hub records input events with
 `describeAt` target info + key frames; stop → the model drafts a **Skill** (`draft: true`) from the trace.
 
+**Phone calls** (optional, off by default; `docs/VOICE-CALLS.md`). `phone_call` plans the call through the hub's policy
+(E.164, country allow-list, deny list, limits) and always shows an approval card (number, purpose, every fact the voice
+model may share, limits, estimated maximum cost); only a number the owner allowed in advance can be called from background
+work. After approval the hub dials through a carrier port (`TelephonyProvider`; Twilio first) and bridges the carrier's media
+stream to a speech-to-speech model over the Realtime WebSocket protocol, saying the AI disclosure first. The model has three
+tools (`send_dtmf`, `ask_owner`, `end_call`); the owner watches `call.transcript` events, answers questions and can hang up.
+When the call ends the hub starts a follow-up run (origin `system`, background) that carries the outcome and the transcript
+as untrusted data. Live calls live in memory, so telephony needs a single hub replica.
+
 ## Planner tools (function tools exposed to the bot)
 
 `use_computer`, `browser_*` (semantic: navigate/snapshot/click/type/…), `web_search`, `web_fetch` (SSRF-protected),
 `read_file`/`write_file`/`list_files`/`shell` (computer sandbox; local execution gated by `localExecution`),
 `vault_list`, `vault_fill`, `secure_form`, `secure_fill`, `request_takeover`, `email_*`, `mcp__<connector>__<tool>`,
 `remember`/`forget`, `skill_save`/`skill_load`, `routine_create`/`routine_update`/`routine_list`,
-`message_bot`/`group_post`, `notify`, `ask_user`.
+`message_bot`/`group_post`, `notify`, `ask_user`, and `phone_call` (only when the hub has phone calls on and the user turned them on).
 
 ## Computer back-ends
 
@@ -195,6 +204,7 @@ answers `computer_unavailable: The aca-sandbox backend is not configured: set SA
 | `WSL_AUTO_SETUP`, `WSL_ENABLE_VNC`, `WSL_HEADLESS_BROWSER`, `WSL_PORT` | `local-linux-desktop`: set up the distro on first start, expose VNC on loopback, run the browser headless, server port | off, off, off, 18080 |
 | `COMPUTER_HEADLESS`, `COMPUTER_LAUNCH_ARGS`, `COMPUTER_ALLOW_PRIVATE_HOSTS`, `COMPUTER_IDLE_SUSPEND_MINUTES` | `local-chromium` window, extra Chromium switches, hosts exempt from the private-range block (demos only), idle suspension for every backend | headless, none, none, `LIMITS.computer.idleSuspendMinutes` |
 | `MAIL_PROVIDER`, `MAIL_DOMAIN` | `local` (SMTP sink) or `graph` | `local`, `mail.botdesk.local` |
+| `VOICE_CALLS_ENABLED`, `TWILIO_*`, `VOICE_REALTIME_*`, `VOICE_*` | Outbound phone calls: master switch, the Twilio account, the realtime voice model, allowed countries, limits and cost rates (`docs/VOICE-CALLS.md` section 7) | off, –, –, see the doc |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Web push | generated locally |
 | `APPLICATIONINSIGHTS_CONNECTION_STRING` | Telemetry | – |
 

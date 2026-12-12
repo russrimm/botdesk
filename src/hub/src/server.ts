@@ -15,6 +15,8 @@ const AUTH_EXCLUDED = ['/api/health', '/hooks/'];
 export interface HubAppOptions {
   tables?: RouteTable[];
   plugins?: HubPlugin[];
+  /** How long the drain hooks may take when the server closes (default 5 s; tests shorten it). */
+  drainTimeoutMs?: number;
 }
 
 function webDistDir(hub: HubContext): string {
@@ -50,6 +52,11 @@ export async function createHubApp(hub: HubContext, options: HubAppOptions = {})
   });
 
   installErrorHandler(app);
+  // Fastify runs `preClose` hooks in registration order and the WebSocket plugin's own hook closes every socket, so this one
+  // has to come first: work that must end cleanly while its sockets are open (live phone calls) runs here.
+  app.addHook('preClose', async () => {
+    await hub.drain(options.drainTimeoutMs);
+  });
   await app.register(websocket, { options: { maxPayload: 2 * 1024 * 1024 } });
 
   // The app never belongs in a frame (clickjacking would aim at approval cards and the take-over view); a route that sets

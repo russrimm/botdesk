@@ -6,6 +6,7 @@ import type {
   ConnectorsPort,
   MailPort,
   MemoryPort,
+  PhonePort,
   RoutinesPort,
   RulesPort,
   SettingsPort,
@@ -80,6 +81,9 @@ export function buildAgentPorts(hub: HubContext, userId: Id): AgentPorts {
   const mail = optional<MailPort>(PORT_KEYS.mail);
   const routines = optional<RoutinesPort>(PORT_KEYS.routines);
   const connectors = optional<ConnectorsPort>(PORT_KEYS.connectors);
+  // Offered only while the hub can really place calls; the tool also needs the user's own setting.
+  const phoneCandidate = optional<PhonePort & { available?: () => boolean }>(PORT_KEYS.phone);
+  const phone = phoneCandidate && phoneCandidate.available?.() !== false ? phoneCandidate : undefined;
 
   const ports: AgentPorts = {
     computer: bindToUser(computer, userId),
@@ -97,6 +101,7 @@ export function buildAgentPorts(hub: HubContext, userId: Id): AgentPorts {
     ...(mail ? { mail: bindToUser(mail, userId) } : {}),
     ...(routines ? { routines: bindToUser(routines, userId) } : {}),
     ...(connectors ? { connectors: bindToUser(connectors, userId) } : {}),
+    ...(phone ? { phone: bindToUser(phone as PhonePort, userId) } : {}),
   };
   return ports;
 }

@@ -7,6 +7,9 @@ import type {
   Group,
   Message,
   MessagePart,
+  PhoneCall,
+  PhoneConfig,
+  PhoneTranscriptEntry,
   Routine,
   ScreenState,
   SecureFormRequest,
@@ -15,7 +18,7 @@ import type {
   UserSettings,
   VaultItemMeta,
 } from '@botdesk/shared';
-import { DEFAULT_NETWORK_POLICY } from '@botdesk/shared';
+import { DEFAULT_NETWORK_POLICY, defaultPhoneSettings } from '@botdesk/shared';
 
 const NOW = '2026-12-05T18:00:00.000Z';
 
@@ -29,6 +32,7 @@ export const settings: UserSettings = {
   defaultBackend: 'mock',
   networkPolicy: { ...DEFAULT_NETWORK_POLICY },
   facts: { name: 'Alex Rivera' },
+  phone: defaultPhoneSettings(),
 };
 
 /** A hub that runs a local browser, the demo computer and Cloud browser, and needs settings for the rest. */
@@ -205,3 +209,64 @@ export const notification = (extra: Partial<AppNotification> = {}): AppNotificat
   createdAt: NOW,
   ...extra,
 });
+
+export const phoneCall = (extra: Partial<PhoneCall> = {}): PhoneCall => ({
+  id: 'call_1',
+  userId: user.id,
+  botId: scout.id,
+  conversationId: 'conv_scout',
+  runId: 'run_1',
+  to: '+15555550123',
+  purpose: 'Move Thursday’s appointment to Friday afternoon',
+  facts: ['Patient name: Alex Rivera'],
+  state: 'connected',
+  background: false,
+  maxMinutes: 10,
+  estimatedMaxCostUsd: 1.2,
+  estimatedCostUsd: 0.06,
+  createdAt: NOW,
+  answeredAt: NOW,
+  ...extra,
+});
+
+export const callLine = (seq: number, speaker: PhoneTranscriptEntry['speaker'], lineText: string): PhoneTranscriptEntry => ({ seq, at: NOW, speaker, text: lineText });
+
+export const phoneConfig = (extra: Partial<PhoneConfig> = {}): PhoneConfig => ({
+  available: true,
+  carrier: 'twilio',
+  allowedCountries: [
+    { code: '1', name: 'United States and Canada' },
+    { code: '44', name: 'United Kingdom' },
+    { code: '353', name: 'Ireland' },
+  ],
+  disclosure: 'Hello, this is an AI assistant calling on behalf of Alex Rivera. This call is being transcribed.',
+  limits: { maxMinutesPerCall: 30, maxCallsPerDay: 10, dailySpendCapUsd: 5, askOwnerTimeoutSeconds: 90, maxHoldSeconds: 300 },
+  rates: { carrierPerMinute: 0.02, modelPerMinute: 0.1, answeringMachinePerCall: 0.0075 },
+  usage: { callsPlaced: 2, estimatedSpendUsd: 0.45 },
+  ...extra,
+});
+
+/** What the hub puts on the card of a `phone_call` approval (`args` is replaceable to build hostile or partial ones). */
+export const phoneApproval = (args: Record<string, unknown> = {}, extra: Partial<Approval> = {}): Approval =>
+  approval({
+    id: 'appr_call',
+    action: {
+      tool: 'phone_call',
+      summary: 'Call +15555550123 and ask for the front desk: Move Thursday’s appointment to Friday afternoon',
+      target: '+15555550123',
+      args: {
+        number: '+15555550123',
+        purpose: 'Move Thursday’s appointment to Friday afternoon',
+        askFor: 'Front desk',
+        facts: ['Patient name: Alex Rivera', 'Current appointment: Thursday at 3 PM'],
+        authorized: ['Accept any Friday slot between 1 PM and 5 PM'],
+        maxMinutes: 10,
+        estimatedMaxCostUsd: 1.2,
+        disclosure: 'Hello, this is an AI assistant calling on behalf of Alex Rivera. This call is being transcribed.',
+        ...args,
+      },
+    },
+    warnings: ['shares_data'],
+    offerAlways: false,
+    ...extra,
+  });

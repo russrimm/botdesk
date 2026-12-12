@@ -17,6 +17,23 @@ export interface User {
 
 export type LocalExecutionPolicy = 'ask' | 'allow' | 'never';
 
+/**
+ * Outbound phone calls (docs/VOICE-CALLS.md). Off by default; the hub's own settings (`VOICE_CALLS_ENABLED`, the allowed
+ * countries, the hard limits) are the ceiling for everything here.
+ */
+export interface PhoneSettings {
+  enabled: boolean;
+  /** Calling codes without "+" ("1" = United States and Canada). */
+  allowedCountries: string[];
+  /** Longest a call may last, in minutes. */
+  maxMinutesPerCall: number;
+  maxCallsPerDay: number;
+  /** Estimated spend per rolling 24 hours, in USD. */
+  dailySpendCapUsd: number;
+  /** E.164 numbers that routines, incoming mail, webhooks and other Bots may call without asking again. */
+  backgroundNumbers: string[];
+}
+
 export interface UserSettings {
   /** IANA time zone used for routine schedules. */
   timezone: string;
@@ -29,6 +46,7 @@ export interface UserSettings {
   networkPolicy: NetworkPolicy;
   /** Facts about the user shared by every bot (name, time zone, ...). */
   facts: Record<string, string>;
+  phone: PhoneSettings;
 }
 
 // --- bots & memory ----------------------------------------------------------
@@ -103,6 +121,7 @@ export type MessagePart =
   | { type: 'takeover'; takeoverId: Id }
   | { type: 'draft'; draftId: Id }
   | { type: 'suggestion'; suggestionId: Id }
+  | { type: 'call'; callId: Id }
   | { type: 'voice_memo'; url: string; transcript?: string };
 
 export interface Message {
@@ -527,6 +546,82 @@ export interface Recording {
   maxMs: number;
   skillId?: Id;
   error?: string;
+}
+
+// --- phone calls ------------------------------------------------------------
+export type PhoneCallState = 'queued' | 'dialing' | 'ringing' | 'connected' | 'on_hold' | 'ended' | 'failed';
+
+/** Why a call ended. `completed` is the normal ending: the assistant finished and said goodbye. */
+export type PhoneCallEndReason =
+  | 'completed'
+  | 'other_party_hung_up'
+  | 'owner_hung_up'
+  | 'owner_turned_off'
+  | 'no_answer'
+  | 'busy'
+  | 'voicemail'
+  | 'time_limit'
+  | 'hold_limit'
+  | 'silence_limit'
+  | 'spend_cap'
+  | 'carrier_error'
+  | 'model_error'
+  | 'connection_lost'
+  | 'hub_shutdown';
+
+/** How the voice model says the call went. It is the model's own report, so its wording is untrusted. */
+export type PhoneCallOutcome = 'achieved' | 'partly_achieved' | 'not_achieved' | 'unknown';
+
+/** A question the voice model put to the owner in the middle of a call. */
+export interface PhoneCallQuestion {
+  id: Id;
+  text: string;
+  askedAt: IsoTime;
+  expiresAt: IsoTime;
+  status: 'pending' | 'answered' | 'expired';
+}
+
+export interface PhoneCall {
+  id: Id;
+  userId: Id;
+  botId: Id;
+  conversationId: Id;
+  /** The run that placed the call. */
+  runId: Id;
+  /** The number dialed, in E.164. The owner sees it in full; audit entries and logs only ever carry a masked form. */
+  to: string;
+  purpose: string;
+  askFor?: string;
+  /** The only facts the voice model was given. */
+  facts: string[];
+  state: PhoneCallState;
+  /** Placed by background work (a routine, incoming mail, a webhook, another Bot) with the owner's standing permission for this number. */
+  background: boolean;
+  /** A scripted call with fake carrier and model, played from the dev-mode demo. Never touches a real carrier. */
+  demo?: boolean;
+  maxMinutes: number;
+  /** What the call could cost at the longest allowed length: shown on the approval card. */
+  estimatedMaxCostUsd: number;
+  /** Estimated spend so far (final once the call ended). An estimate from seconds and configured rates. */
+  estimatedCostUsd: number;
+  createdAt: IsoTime;
+  answeredAt?: IsoTime;
+  endedAt?: IsoTime;
+  durationSeconds?: number;
+  /** The open question to the owner, or the last one that was answered or expired. */
+  question?: PhoneCallQuestion;
+  endReason?: PhoneCallEndReason;
+  outcome?: PhoneCallOutcome;
+  /** The voice model's one-line report of the call. Untrusted text. */
+  summary?: string;
+}
+
+export interface PhoneTranscriptEntry {
+  /** Position in the transcript, starting at 1. */
+  seq: number;
+  at: IsoTime;
+  speaker: 'assistant' | 'other' | 'owner' | 'system';
+  text: string;
 }
 
 // --- notifications & audit --------------------------------------------------

@@ -1,4 +1,11 @@
-import { DEFAULT_NETWORK_POLICY, newId, nowIso, type User, type UserSettings } from '@botdesk/shared';
+import {
+  DEFAULT_NETWORK_POLICY,
+  defaultPhoneSettings,
+  newId,
+  nowIso,
+  type User,
+  type UserSettings,
+} from '@botdesk/shared';
 import type { Principal } from '../auth';
 import type { HubConfig } from '../config';
 import type { DocStore } from '../store/doc-store';
@@ -50,6 +57,7 @@ export class UsersRepo {
       defaultBackend: this.config.backend,
       networkPolicy: { ...DEFAULT_NETWORK_POLICY },
       facts: {},
+      phone: defaultPhoneSettings(),
     };
   }
 
@@ -60,7 +68,9 @@ export class UsersRepo {
     );
     if (!stored) return this.defaults();
     const { id: _id, userId: _userId, ...rest } = stored;
-    return { ...this.defaults(), ...rest };
+    const defaults = this.defaults();
+    // A settings document saved before phone calls existed has no `phone` object.
+    return { ...defaults, ...rest, phone: { ...defaults.phone, ...rest.phone } };
   }
 
   async updateSettings(userId: string, patch: Partial<UserSettings>): Promise<UserSettings> {

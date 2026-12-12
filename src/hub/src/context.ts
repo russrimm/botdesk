@@ -23,8 +23,21 @@ export interface HubContext {
   services: Map<string, unknown>;
   /** Run on shutdown, in reverse registration order. */
   onClose: (() => Promise<void> | void)[];
+  /**
+   * Run first when the server starts to close, in reverse registration order, while its WebSockets are still open: work that
+   * has to end cleanly because of them (live phone calls) goes here. `onClose` hooks only run after the sockets are gone.
+   */
+  onDrain: (() => Promise<void> | void)[];
+  /**
+   * Runs the `onDrain` hooks; one that fails is logged and does not stop the others. It gives up after `timeoutMs` (default
+   * 5 s): Fastify fails the whole close, and skips closing the WebSockets, when a `preClose` hook outlasts its own 10 s limit.
+   */
+  drain(timeoutMs?: number): Promise<void>;
   close(): Promise<void>;
 }
+
+/** Well under Fastify's default hook timeout (10 s), so a slow drain never makes the server's close fail. */
+const DRAIN_TIMEOUT_MS = 5000;
 
 export interface ContextOverrides {
   store?: DocStore;
@@ -61,6 +74,31 @@ export async function createContext(config: HubConfig, overrides: ContextOverrid
     users: new UsersRepo(store, config),
     services: new Map(),
     onClose: [],
+    onDrain: [],
+    async drain(timeoutMs = DRAIN_TIMEOUT_MS) {
+      const hooks = async (): Promise<void> => {
+        for (const fn of [...ctx.onDrain].reverse()) {
+          try {
+            await fn();
+          } catch (err) {
+            log.warn({ err }, 'drain hook failed');
+          }
+        }
+      };
+      let timer: NodeJS.Timeout | undefined;
+      const late = new Promise<void>((resolve) => {
+        timer = setTimeout(() => {
+          log.warn({ timeoutMs }, 'drain hooks took too long; closing the server anyway');
+          resolve();
+        }, timeoutMs);
+        timer.unref();
+      });
+      try {
+        await Promise.race([hooks(), late]);
+      } finally {
+        clearTimeout(timer);
+      }
+    },
     async close() {
       for (const fn of [...ctx.onClose].reverse()) {
         try {

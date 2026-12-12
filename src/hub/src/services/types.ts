@@ -50,16 +50,19 @@ export const SERVICE_KEYS = {
   messaging: 'messaging',
   web: 'web',
   models: 'models',
+  /** Outbound phone calls (`telephony/service.ts`). */
+  phone: 'phone',
 } as const;
 
 /**
  * Agent ports that hub-features (H2) provides. `buildAgentPorts` includes each one only when its service is registered
- * under the key. The objects implement `MailPort` / `RoutinesPort` / `ConnectorsPort` from `@botdesk/agent`.
+ * under the key. The objects implement `MailPort` / `RoutinesPort` / `ConnectorsPort` / `PhonePort` from `@botdesk/agent`.
  */
 export const PORT_KEYS = {
   mail: 'port:mail',
   routines: 'port:routines',
   connectors: 'port:connectors',
+  phone: 'port:phone',
 } as const;
 
 export function getService<T>(ctx: HubContext, key: string): T {

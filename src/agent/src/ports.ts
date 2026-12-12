@@ -26,6 +26,7 @@ import type {
   MemoryEntry,
   MemoryKind,
   MessagePart,
+  PhoneCallState,
   Routine,
   RoutineInput,
   Rule,
@@ -340,6 +341,57 @@ export interface MailPort {
 }
 
 // ---------------------------------------------------------------------------
+// Phone calls
+// ---------------------------------------------------------------------------
+/** What a Bot wants a phone call to do. Everything here ends up on the approval card. */
+export interface PhoneCallBrief {
+  /** Any common formatting; the hub normalizes it to E.164 and refuses what it cannot. */
+  number: string;
+  purpose: string;
+  /** Who or which department to ask for. */
+  askFor?: string;
+  /** The ONLY facts the voice model may share. Never vault values, passwords or card numbers. */
+  facts: string[];
+  /** Exact, narrow things the voice model may agree to without asking the owner first. */
+  authorized: string[];
+  maxMinutes?: number;
+}
+
+/** A brief that passed the hub's policy, priced. The approval card shows this and nothing else is dialed. */
+export interface PhoneCallPlan {
+  /** E.164. */
+  number: string;
+  purpose: string;
+  askFor?: string;
+  facts: string[];
+  authorized: string[];
+  maxMinutes: number;
+  /** Estimated cost of a call of `maxMinutes`, in USD. */
+  estimatedMaxCostUsd: number;
+  /** The first thing the voice model says on the call. Fixed by the hub. */
+  disclosure: string;
+  /** The owner already allowed calls to exactly this number from background work. */
+  standingAllowed: boolean;
+  /** Fingerprint of the fields above. The approval card carries it and `place` checks it, so what is dialed is what was approved. */
+  fingerprint: string;
+}
+
+export interface PhonePort {
+  /**
+   * Check the brief against the owner's phone settings and the hub's policy (number format, countries, blocked numbers,
+   * limits, spend cap, concurrency) and price it. Nothing is dialed. Throws `BotdeskError('policy_denied' | 'limit_exceeded'
+   * | 'conflict' | 'bad_request')` with a message the model can act on.
+   */
+  plan(ctx: RunContext, brief: PhoneCallBrief): Promise<PhoneCallPlan>;
+  /**
+   * Dial. The hub checks everything again and refuses unless `approvalId` is an allowed approval of this run for exactly
+   * this plan (single use), or the run is a background run and the number is standing-allowed. Returns as soon as dialing
+   * has started: the call continues on its own and the hub starts a follow-up run when it ends.
+   */
+  place(ctx: RunContext, plan: PhoneCallPlan, evidence: { approvalId?: Id }): Promise<{ callId: Id; state: PhoneCallState }>;
+}
+
+// ---------------------------------------------------------------------------
 // Connectors (MCP)
 // ---------------------------------------------------------------------------
 export interface ConnectorToolSpec {
@@ -480,4 +532,6 @@ export interface AgentPorts {
   mail?: MailPort;
   connectors?: ConnectorsPort;
   routines?: RoutinesPort;
+  /** Present only when the hub can place calls (`VOICE_CALLS_ENABLED` and a configured carrier and voice model). */
+  phone?: PhonePort;
 }

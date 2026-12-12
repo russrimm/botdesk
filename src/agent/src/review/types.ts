@@ -22,6 +22,8 @@ export type ReviewCategory =
   | 'terminal'
   /** Creates or changes a routine / skill / other durable automation. */
   | 'automation'
+  /** Places a phone call: shares facts with a third party, costs money and cannot be unsaid. Always needs the owner's approval. */
+  | 'phone_call'
   /** Tries to reveal, copy or read credentials. Always denied. */
   | 'credential_access';
 

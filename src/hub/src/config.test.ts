@@ -62,6 +62,48 @@ describe('configuration', () => {
     expect(() => loadConfig({ W365_GATEWAY_MAX_COMPUTERS: '0' }, { testMode: true })).toThrow();
     expect(() => loadConfig({ W365_BROWSER_MODE: 'firefox' }, { testMode: true })).toThrow();
   });
+
+  it('keeps phone calls off, United States and Canada only, with small limits, unless configured', () => {
+    const { voice } = loadConfig({}, { testMode: true });
+    expect(voice).toMatchObject({
+      enabled: false,
+      carrier: 'twilio',
+      twilio: { apiBase: 'https://api.twilio.com' },
+      allowedCountries: ['1'],
+      limits: { maxMinutesPerCall: 30, maxConcurrentPerHub: 2, maxCallsPerDay: 10, dailySpendCapUsd: 5, maxHoldSeconds: 300 },
+      realtime: { tokenScope: 'https://cognitiveservices.azure.com/.default', audio: 'g711_ulaw' },
+    });
+
+    const on = loadConfig(
+      {
+        VOICE_CALLS_ENABLED: 'true',
+        TWILIO_ACCOUNT_SID: `AC${'0123456789abcdef'.repeat(2)}`,
+        TWILIO_AUTH_TOKEN: 'a-long-enough-auth-token',
+        TWILIO_FROM_NUMBER: '+15555550100',
+        FOUNDRY_ENDPOINT: 'https://foundry.example.test',
+        VOICE_REALTIME_DEPLOYMENT: 'realtime-1',
+        VOICE_ALLOWED_COUNTRIES: '1, 44',
+        VOICE_MAX_CONCURRENT_CALLS: '1',
+      },
+      { testMode: true },
+    ).voice;
+    expect(on).toMatchObject({ enabled: true, allowedCountries: ['1', '44'], limits: { maxConcurrentPerHub: 1 }, realtime: { endpoint: 'https://foundry.example.test', deployment: 'realtime-1' } });
+    // The auth token is a Secret: it never shows up when the configuration is printed or serialized.
+    expect(JSON.stringify(on)).not.toContain('a-long-enough-auth-token');
+    expect(on.twilio.authToken?.reveal()).toBe('a-long-enough-auth-token');
+  });
+
+  it('refuses phone settings that cannot work or are unsafe', () => {
+    const voice = (env: Record<string, string>) => () => loadConfig(env, { testMode: true });
+    expect(voice({ TWILIO_ACCOUNT_SID: 'not-a-sid' })).toThrow();
+    expect(voice({ TWILIO_FROM_NUMBER: '5555550100' })).toThrow();
+    expect(voice({ VOICE_ALLOWED_COUNTRIES: '1,999' })).toThrow(/unsupported calling code/);
+    expect(voice({ VOICE_MAX_CALL_MINUTES: '31' })).toThrow();
+    expect(voice({ VOICE_REALTIME_AUDIO: 'mp3' })).toThrow();
+    // The carrier API is only ever reached over https (http is for the loopback fake of the tests).
+    expect(voice({ TWILIO_API_BASE: 'http://api.twilio.example' })).toThrow(/https/);
+    expect(loadConfig({ TWILIO_API_BASE: 'http://127.0.0.1:9999' }, { testMode: true }).voice.twilio.apiBase).toBe('http://127.0.0.1:9999');
+  });
 });
 
 describe('startHub', () => {
@@ -88,5 +130,18 @@ describe('startHub', () => {
     running = await startHub(loadConfig({ AUTH_MODE: 'dev' }, { testMode: true, port: 0 }), { log: local.log as never });
     expect(local.lines).toEqual([]);
     expect(running.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+  });
+
+  it('closes the hub even when the server cannot close cleanly, and still reports the failure', async () => {
+    running = await startHub(loadConfig({ AUTH_MODE: 'dev' }, { testMode: true, port: 0 }));
+    const closed: string[] = [];
+    running.hub.onClose.push(() => void closed.push('hub hook'));
+    const { app } = running;
+    const realClose = app.close.bind(app);
+    app.close = (() => Promise.reject(new Error('the server could not close'))) as unknown as typeof app.close;
+    await expect(running.close()).rejects.toThrow('the server could not close');
+    expect(closed).toEqual(['hub hook']);
+    running = undefined;
+    await realClose();
   });
 });

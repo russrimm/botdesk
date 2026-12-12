@@ -184,7 +184,7 @@ describe('the feature endpoints are all implemented', () => {
       ...source.matchAll(/^\s*'((?:GET|POST|PATCH|PUT|DELETE) \/api\/[^']+)':/gm),
     ].map((m) => m[1] as string);
     const mine = documented.filter((key) =>
-      /\/api\/(routines|suggestions|teach|connectors|mail|drafts|push|dev\/mail)\b|\/api\/bots\/:botId\/teach\//.test(
+      /\/api\/(routines|suggestions|teach|connectors|mail|drafts|push|phone|calls|dev\/mail|dev\/phone)\b|\/api\/bots\/:botId\/teach\//.test(
         key,
       ),
     );
@@ -192,7 +192,7 @@ describe('the feature endpoints are all implemented', () => {
     const implemented = featureRouteTables().flatMap((table) => Object.keys(table));
     expect(implemented.filter((key, index) => implemented.indexOf(key) !== index)).toEqual([]);
     expect(mine.filter((key) => !implemented.includes(key))).toEqual([]);
-    expect(featurePlugins()).toHaveLength(3);
+    expect(featurePlugins()).toHaveLength(4);
   });
 });
 

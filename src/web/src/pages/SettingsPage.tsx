@@ -16,6 +16,7 @@ import { useToast } from '../ui/feedback';
 import { Icon } from '../ui/Icon';
 import { Page, Section } from '../ui/layout';
 import { ConfirmDialog } from '../ui/overlay';
+import { PhoneCard } from './settings/PhoneCard';
 
 const FALLBACK_ZONES = ['UTC', 'America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles', 'Europe/London', 'Europe/Berlin', 'Asia/Kolkata', 'Asia/Tokyo', 'Australia/Sydney'];
 
@@ -477,6 +478,10 @@ export function SettingsPage() {
 
       <Section title="Network access" hint="Limit where the computer can go on the internet.">
         <NetworkPolicyEditor />
+      </Section>
+
+      <Section id="settings-phone" title="Phone calls" hint="Let a Bot call a business for you.">
+        <PhoneCard />
       </Section>
 
       <Section title="About you">

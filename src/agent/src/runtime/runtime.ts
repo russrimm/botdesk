@@ -210,6 +210,7 @@ export class BotRuntime {
         background: ctx.background,
         ...(address ? { emailAddress: address.address } : {}),
         ...(peers ? { peers } : {}),
+        ...(ports.phone && settings?.phone?.enabled ? { phone: true } : {}),
       });
 
       const toolDefs = functionToolDefs(toolSet.planner);

@@ -9,6 +9,7 @@ import { fileTools, shellTool } from './file-tools';
 import { mailTools } from './mail-tools';
 import { memoryTools, skillTools } from './memory-tools';
 import { messagingTools } from './message-tools';
+import { phoneTools } from './phone-tools';
 import { routineTools } from './routine-tools';
 import type { Tool } from './types';
 import { webFetch, webSearch } from './web-tools';
@@ -66,6 +67,8 @@ export async function buildToolSet(options: ToolSetOptions): Promise<ToolSet> {
     if (ports.web.search) planner.push(webSearch);
   }
   if (ports.mail) planner.push(...mailTools);
+  // Phone calls need the hub to be able to place them AND the user to have turned them on.
+  if (ports.phone && settings?.phone?.enabled) planner.push(...phoneTools);
   if (ports.connectors) {
     try {
       const specs = await ports.connectors.listTools(ctx);

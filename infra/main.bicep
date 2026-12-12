@@ -126,6 +126,67 @@ param mailDomain string = 'mail.botdesk.local'
 @description('Mailbox (user principal name or object id) the Graph mail provider reads and sends as (GRAPH_MAILBOX). Needed when mailProvider is graph.')
 param graphMailbox string = ''
 
+// ---- Voice calls: outbound phone calls (optional, off by default; docs/VOICE-CALLS.md) ----------------------------------
+@description('Turn on outbound phone calls (ENABLE_VOICE_CALLS): the hub gets VOICE_CALLS_ENABLED=true, the settings below and the Twilio auth token as a Key Vault secret reference. Before turning it on: have a Twilio account and number, store the auth token in Key Vault as twilio-auth-token (docs/VOICE-CALLS.md; it is never a parameter), and have a realtime model deployment (the template never creates one). Nothing runs when no call is active, so it adds no standing cost. The hub is a single replica either way.')
+param enableVoiceCalls bool = false
+
+@description('Twilio account SID (TWILIO_ACCOUNT_SID). An identifier, not a credential: the auth token is the credential and lives only in Key Vault.')
+param twilioAccountSid string = ''
+
+@description('The Twilio phone number calls are placed from, in E.164 (TWILIO_FROM_NUMBER).')
+param twilioFromNumber string = ''
+
+@description('Realtime endpoint (VOICE_REALTIME_ENDPOINT), for example https://<account>.openai.azure.com. Empty: the hub uses the existing Foundry endpoint (FOUNDRY_ENDPOINT). Set it when the realtime deployment lives on another account.')
+param voiceRealtimeEndpoint string = ''
+
+@description('Name of the realtime model deployment (VOICE_REALTIME_DEPLOYMENT). The template never creates it: it uses quota, so a person creates it (docs/VOICE-CALLS.md).')
+param voiceRealtimeDeployment string = ''
+
+@description('Name of a transcription deployment (VOICE_TRANSCRIPTION_DEPLOYMENT). Azure needs one to transcribe the other party; without it only the assistant side of a call is transcribed.')
+param voiceTranscriptionDeployment string = ''
+
+@allowed([
+  'g711_ulaw'
+  'pcm16'
+])
+@description('Audio format asked of the model (VOICE_REALTIME_AUDIO): g711_ulaw passes the carrier audio straight through; pcm16 (24 kHz PCM, resampled in the hub) is for a model without G.711.')
+param voiceRealtimeAudio string = 'g711_ulaw'
+
+@description('Voice name (VOICE_REALTIME_VOICE). Empty: the hub default.')
+param voiceRealtimeVoice string = ''
+
+@description('Microsoft Entra token scope for the realtime endpoint (VOICE_REALTIME_TOKEN_SCOPE). Empty: the hub default, the scope its Foundry client uses. If the endpoint answers 401, try https://ai.azure.com/.default (the scope Learn uses in its realtime examples).')
+param voiceRealtimeTokenScope string = ''
+
+@description('Calling codes the hub allows, comma-separated and without "+" (VOICE_ALLOWED_COUNTRIES). 1 is the United States and Canada. The hub refuses a code the Settings page does not offer, and a user can only narrow this list.')
+param voiceAllowedCountries string = '1'
+
+@minValue(0)
+@maxValue(30)
+@description('Longest call the hub allows, in minutes (VOICE_MAX_CALL_MINUTES): 1 to 30, or 0 for the hub default. A user can only lower it.')
+param voiceMaxCallMinutes int = 0
+
+@minValue(0)
+@maxValue(100)
+@description('Calls per user per rolling 24 hours (VOICE_MAX_CALLS_PER_DAY): 1 to 100, or 0 for the hub default.')
+param voiceMaxCallsPerDay int = 0
+
+@minValue(0)
+@maxValue(1000)
+@description('Estimated spend cap per user per rolling 24 hours, in whole USD (VOICE_DAILY_SPEND_CAP_USD): 1 to 1000, or 0 for the hub default.')
+param voiceDailySpendCapUsd int = 0
+
+@minValue(0)
+@maxValue(1800)
+@description('Longest a call may stay on hold, in seconds (VOICE_MAX_HOLD_SECONDS): 30 to 1800, or 0 for the hub default.')
+param voiceMaxHoldSeconds int = 0
+
+@description('Resource group of a second Foundry (Azure AI Services) account that hosts the realtime deployments (VOICE_FOUNDRY_RESOURCE_GROUP). Empty: the resource group of the existing Foundry account. Same subscription only.')
+param voiceFoundryResourceGroup string = ''
+
+@description('Name of that second account (VOICE_FOUNDRY_ACCOUNT_NAME). A realtime model must be deployed in a region that offers it, and the existing account may not be in one (docs/VOICE-CALLS.md). When set and different from the existing account, the template gives the hub identity Cognitive Services OpenAI User on it, as it does for the existing account, and creates no deployment. Empty: the realtime deployment is on the existing account.')
+param voiceFoundryAccountName string = ''
+
 // ---- Written back by the postprovision hook -----------------------------------------------------------------------
 @description('Client ID of the Entra app registration (ENTRA_CLIENT_ID). Set by the hook; empty on the first provision.')
 param entraClientId string = ''
@@ -412,6 +473,23 @@ module foundryAccess 'modules/foundry-rbac.bicep' = {
   }
 }
 
+// Voice only: the same role on a second Foundry account when the realtime deployments live there (a realtime model has to be
+// deployed in a region that offers it, which the existing account's region may not). A role assignment, nothing else: the
+// template never creates a deployment, because that spends quota and is done by a person (docs/VOICE-CALLS.md). The role
+// (Cognitive Services OpenAI User) already includes the realtime data action, so the existing account needs no change.
+var voiceFoundryRg = empty(voiceFoundryResourceGroup) ? existingFoundryResourceGroup : voiceFoundryResourceGroup
+var voiceOnOtherFoundry = enableVoiceCalls && !empty(voiceFoundryAccountName) && (voiceFoundryAccountName != existingFoundryAccountName || voiceFoundryRg != existingFoundryResourceGroup)
+
+module voiceFoundryAccess 'modules/foundry-rbac.bicep' = if (voiceOnOtherFoundry) {
+  name: 'voice-foundry-access'
+  scope: resourceGroup(voiceFoundryRg)
+  params: {
+    foundryAccountName: voiceFoundryAccountName
+    identityId: hubIdentityResourceId
+    principalId: identities.outputs.hubPrincipalId
+  }
+}
+
 module rbac 'modules/rbac.bicep' = {
   name: 'rbac'
   scope: rg
@@ -511,6 +589,25 @@ module hub 'modules/hub-app.bicep' = {
     authUnauthenticatedAction: authUnauthenticatedAction
     vapidPublicKey: vapidPublicKey
     vapidSubject: vapidSubject
+    // WebSocket guards (the carrier's media stream): literals on purpose. The module pins both with @allowed, so changing either
+    // fails `az bicep build`. This guards what the template controls; it does not prove WebSockets stay open for a whole call
+    // (scripts/live-voice-check.mjs does, against the deployed hub; docs/INFRA.md section 10).
+    ingressExternal: true
+    ingressTransport: 'auto'
+    enableVoiceCalls: enableVoiceCalls
+    twilioAccountSid: twilioAccountSid
+    twilioFromNumber: twilioFromNumber
+    voiceRealtimeEndpoint: voiceRealtimeEndpoint
+    voiceRealtimeDeployment: voiceRealtimeDeployment
+    voiceTranscriptionDeployment: voiceTranscriptionDeployment
+    voiceRealtimeAudio: voiceRealtimeAudio
+    voiceRealtimeVoice: voiceRealtimeVoice
+    voiceRealtimeTokenScope: voiceRealtimeTokenScope
+    voiceAllowedCountries: voiceAllowedCountries
+    voiceMaxCallMinutes: voiceMaxCallMinutes
+    voiceMaxCallsPerDay: voiceMaxCallsPerDay
+    voiceDailySpendCapUsd: voiceDailySpendCapUsd
+    voiceMaxHoldSeconds: voiceMaxHoldSeconds
   }
 }
 
