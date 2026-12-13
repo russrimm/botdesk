@@ -374,6 +374,19 @@ export interface Takeover {
 }
 
 // --- skills, routines, suggestions ------------------------------------------
+/** Where an imported skill came from. It stays with the skill so the owner can always trace and re-check the text. */
+export interface SkillOrigin {
+  /** GitHub `owner/repo`, spelled as GitHub spells it. */
+  repository: string;
+  /** Folder of the skill in the repository (`skills/pdf`); empty when SKILL.md sits at the root. */
+  folder: string;
+  /** The commit the text was read at: 40 hexadecimal characters. */
+  commit: string;
+  /** License as far as it is known: what the skill declares, else what GitHub detected for the repository. Never guessed. */
+  license?: string;
+  importedAt: IsoTime;
+}
+
 export interface Skill {
   id: Id;
   userId: Id;
@@ -382,12 +395,16 @@ export interface Skill {
   description: string;
   /** Markdown: when to use, inputs/access, steps, validation, what to return, what requires approval. */
   instructions: string;
+  /** `catalog`: imported from a GitHub catalog (`origin` says where). The text is third-party and untrusted. */
   source: 'user' | 'bot' | 'taught' | 'catalog';
-  /** Skills created by teach-by-demonstration start as drafts. */
+  /** Skills created by teach-by-demonstration, and skills imported from a catalog, start as drafts. */
   draft: boolean;
+  /** Set on skills imported from a catalog. */
+  origin?: SkillOrigin;
   createdAt: IsoTime;
   updatedAt: IsoTime;
 }
+
 
 export type RoutineTrigger =
   | { type: 'schedule'; cron?: string; everyMinutes?: number; timezone: string }

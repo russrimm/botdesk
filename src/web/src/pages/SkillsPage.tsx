@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { Skill } from '@botdesk/shared';
+import { skillOriginUrl, type Skill } from '@botdesk/shared';
 import { friendlyError } from '../api/client';
 import { gap } from '../lib/cx';
 import { Markdown } from '../lib/markdown';
@@ -11,12 +11,13 @@ import { EmptyState, ErrorState, SkeletonRows, useToast } from '../ui/feedback';
 import { Icon } from '../ui/Icon';
 import { Page } from '../ui/layout';
 import { ConfirmDialog, Dialog } from '../ui/overlay';
+import { ImportSkillsDialog } from './skills/ImportSkillsDialog';
 
 const SOURCE_LABEL: Record<Skill['source'], string> = {
   user: 'You wrote this',
   bot: 'Written by a Bot',
   taught: 'Taught by demonstration',
-  catalog: 'From the catalog',
+  catalog: 'From a catalog',
 };
 
 const TEMPLATE = `## When to use
@@ -134,6 +135,7 @@ export function SkillsPage() {
   const [editing, setEditing] = useState<Skill | 'new' | null>(null);
   const [deleting, setDeleting] = useState<Skill | null>(null);
   const [publishing, setPublishing] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
 
   const publish = async (skill: Skill): Promise<void> => {
     setPublishing(skill.id);
@@ -150,7 +152,7 @@ export function SkillsPage() {
 
   const list = skills.data ?? [];
   const drafts = list.filter((s) => s.draft);
-  // The empty-state box carries the create button, so the header copy hides while the box shows.
+  // The empty-state box carries the create button, so the header copy hides while the box shows. Import skills is a different action.
   const isEmpty = skills.data !== undefined && list.length === 0;
   const newSkill = (
     <Button variant="primary" icon="plus" onClick={() => setEditing('new')}>
@@ -161,14 +163,21 @@ export function SkillsPage() {
   return (
     <Page
       title="Skills"
-      lede="Skills teach your Bots how you like things done. Write one, let a Bot write one, or show a Bot once and it drafts the skill."
-      actions={isEmpty ? undefined : newSkill}
+      lede="Skills teach your Bots how you like things done. Write one, let a Bot write one, show a Bot once and it drafts the skill, or import ready-made skills from GitHub."
+      actions={
+        <>
+          <Button icon="download" onClick={() => setImporting(true)}>
+            Import skills
+          </Button>
+          {isEmpty ? null : newSkill}
+        </>
+      }
     >
       {drafts.length > 0 ? (
         <p className="callout callout--warn" role="status" style={{ marginBottom: 20 }}>
           <Icon name="info" size={18} />
           <span>
-            {drafts.length === 1 ? '1 skill is a draft' : `${drafts.length} skills are drafts`} drafted from what you showed a Bot. Review the steps, then publish.
+            {drafts.length === 1 ? '1 skill is a draft' : `${drafts.length} skills are drafts`}. Read the steps, then publish. A Bot can’t use a draft.
           </span>
         </p>
       ) : null}
@@ -176,7 +185,7 @@ export function SkillsPage() {
       {skills.error && !skills.data ? <ErrorState message={skills.error} onRetry={skills.reload} /> : null}
       {isEmpty ? (
         <EmptyState icon="sparkles" title="No skills yet" action={newSkill}>
-          Try teaching a task: take control of the computer, do it once, and your Bot drafts the skill for you.
+          Try teaching a task: take control of the computer, do it once, and your Bot drafts the skill for you. Or import ready-made skills from GitHub.
         </EmptyState>
       ) : null}
       <ul className="list" aria-label="Skills">
@@ -197,14 +206,35 @@ export function SkillsPage() {
                 <li>
                   <Chip>{SOURCE_LABEL[skill.source]}</Chip>
                 </li>
+                {skill.origin ? (
+                  <>
+                    <li>
+                      <Chip tone="outline" title={`Imported from ${skill.origin.repository}`}>
+                        {skill.origin.repository}
+                      </Chip>
+                    </li>
+                    <li>
+                      <Chip tone={skill.origin.license ? 'outline' : 'warn'}>{skill.origin.license ? `License: ${skill.origin.license}` : 'License not stated'}</Chip>
+                    </li>
+                  </>
+                ) : null}
                 <li>
                   <Chip tone="outline">Updated {formatDateTime(skill.updatedAt)}</Chip>
                 </li>
               </ul>
+              {skill.origin ? (
+                <a className="list-item__meta" href={skillOriginUrl(skill.origin)} target="_blank" rel="noopener noreferrer">
+                  View the source on GitHub
+                </a>
+              ) : null}
               {skill.draft ? (
                 <p className="callout callout--warn" style={{ marginTop: 8 }}>
                   <Icon name="info" size={18} />
-                  <span>This is a draft from your demonstration. Check the steps, then publish it so Bots can use it.</span>
+                  <span>
+                    {skill.source === 'catalog'
+                      ? 'Imported from GitHub and not reviewed yet. Someone else wrote it, so read the instructions before you publish it so Bots can use it.'
+                      : 'This is a draft from your demonstration. Check the steps, then publish it so Bots can use it.'}
+                  </span>
                 </p>
               ) : null}
             </div>
@@ -229,6 +259,14 @@ export function SkillsPage() {
           skill={editing === 'new' ? null : editing}
           onClose={() => {
             setEditing(null);
+            skills.reload();
+          }}
+        />
+      ) : null}
+      {importing ? (
+        <ImportSkillsDialog
+          onClose={() => {
+            setImporting(false);
             skills.reload();
           }}
         />

@@ -3,6 +3,7 @@
 A reference implementation of **persistent-computer AI bots**: the Grok Bot feature set (a durable "Bot" per job, a dedicated computer that signs in to websites, runs applications and researches information) built on Azure and Microsoft Foundry, with a local development mode.
 
 - **Bots** are durable teammates with a conversation, memory, skills and routines. All of a user's Bots share one persistent **computer** and each works on its own **screen**.
+- **Skills from GitHub.** Import ready-made skills from awesome-copilot and other repositories that follow the Agent Skills layout, through a menu on the Skills page: search a repository, preview each skill as source text, and import several at once. They arrive as drafts that remember their origin (repository, folder, commit, license). Nothing is turned on for a Bot until you publish it and enable it for that Bot. See the trust model in [`docs/SECURITY.md`](docs/SECURITY.md).
 - **The computer** is a browser, shell, files and (on the Linux desktop backends) real desktop apps. A computer-use model (`gpt-6-luna` through the Foundry Responses API `computer` tool) drives it.
 - **Sign in without exposing credentials.** A write-only vault, domain-bound fill, one-time codes, secure forms, and a human **take-over** for SSO, passkeys and CAPTCHAs.
 - **Safe by default.** Auto Review gates consequential actions, approval cards ask before anything is sent, paid or deleted, web content is never treated as instructions, and routines draft instead of sending.

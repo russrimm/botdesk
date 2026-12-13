@@ -146,3 +146,21 @@ describe('Vault header', () => {
     expect(within(header()).getByRole('button', { name: 'Import CSV' })).toBeTruthy();
   });
 });
+
+describe('Skills header', () => {
+  it.each(['loading', 'empty', 'items'] as const)('has Import skills once, in the header, while the list is %s', async (mode) => {
+    pages[0]?.render(mode);
+    if (mode !== 'loading') await screen.findByText(mode === 'empty' ? 'No skills yet' : 'Weekly report');
+    const buttons = screen.getAllByRole('button', { name: 'Import skills' });
+    expect(buttons).toHaveLength(1);
+    expect(header().contains(buttons[0] ?? null)).toBe(true);
+    expect(box()?.contains(buttons[0] ?? null) ?? false).toBe(false);
+  });
+
+  it('opens the import dialog from the header', async () => {
+    renderApp(<SkillsPage />, { handlers: { 'GET /api/skills': { skills: [] }, 'GET /api/skills/import/sources': { sources: [] } } });
+    await screen.findByText('No skills yet');
+    await userEvent.setup().click(within(header()).getByRole('button', { name: 'Import skills' }));
+    expect(await screen.findByRole('dialog', { name: 'Import skills' })).toBeTruthy();
+  });
+});

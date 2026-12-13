@@ -10,6 +10,8 @@
  *  ALLOW_PRIVATE_CONNECTOR_URLS       "1" lets remote MCP connectors target private/loopback hosts (dev only)
  *  GITHUB_WEBHOOK_SECRET              verifies `X-Hub-Signature-256` on `event` triggers with source `github`
  *  SLACK_SIGNING_SECRET               verifies `X-Slack-Signature` on `event` triggers with source `slack`
+ *  GITHUB_TOKEN                       optional; raises GitHub's limit for importing skills from 60 to 5,000 requests an hour. It is
+ *                                     sent to api.github.com and raw.githubusercontent.com only, and a token with no permissions is enough
  *  INITIATIVE_ENABLED                 "0" disables the daily initiative job (suggestions)
  *  SCHEDULER_TICK_SECONDS             how often the routine scheduler looks for due work (default 15, minimum 1)
  */
@@ -22,6 +24,7 @@ export interface FeatureEnv {
   allowLocalCommandConnectors: boolean;
   allowPrivateConnectorUrls: boolean;
   eventSecrets: { github?: string; slack?: string };
+  githubToken?: string;
   initiativeEnabled: boolean;
   schedulerTickSeconds: number;
 }
@@ -36,6 +39,7 @@ function int(value: string | undefined, fallback: number, min: number, max: numb
 
 export function featureEnv(env: Record<string, string | undefined> = process.env): FeatureEnv {
   const mailbox = env['GRAPH_MAILBOX']?.trim();
+  const githubToken = env['GITHUB_TOKEN']?.trim();
   return {
     mailSmtpHost: env['MAIL_SMTP_HOST']?.trim() || '127.0.0.1',
     mailSmtpPort: int(env['MAIL_SMTP_PORT'], 2525, 0, 65535),
@@ -48,6 +52,7 @@ export function featureEnv(env: Record<string, string | undefined> = process.env
       ...(env['GITHUB_WEBHOOK_SECRET'] ? { github: env['GITHUB_WEBHOOK_SECRET'] } : {}),
       ...(env['SLACK_SIGNING_SECRET'] ? { slack: env['SLACK_SIGNING_SECRET'] } : {}),
     },
+    ...(githubToken ? { githubToken } : {}),
     initiativeEnabled: env['INITIATIVE_ENABLED'] !== '0',
     schedulerTickSeconds: int(env['SCHEDULER_TICK_SECONDS'], 15, 1, 3600),
   };

@@ -74,6 +74,7 @@ Microsoft facts were verified on Microsoft Learn in December 2026; preview items
 | Feature | Grok Bot | BotDesk | Status |
 |---|---|---|---|
 | Skills | Reusable instructions shared by all Bots | Skills (markdown with the standard sections), per-Bot enablement | ✅ |
+| Skill catalogs | — | Skills > Import skills: awesome-copilot and other GitHub repositories that follow the Agent Skills layout; menu, search, raw-source preview, drafts that keep their origin (`docs/SECURITY.md`) | ✅ against public GitHub (the optional token: fakes only) |
 | Routines | Schedule (≥5 min), events (Slack, GitHub, Teams, Linear, Sentry, PagerDuty, Bot email, Gmail, webhook, watch a page/app), Test, run history, pause/resume, limits | Schedule, webhook, Bot email, watch (page/app), generic event; same limits (`LIMITS.routines`) | ✅ (provider-specific event adapters 🗺) |
 | Teach by demonstration | Record up to 10 minutes of computer use → draft skill | Take-over recording with target descriptions → model drafts a skill | ✅ |
 

@@ -481,6 +481,18 @@ function seed(hub: MockHub): void {
     createdAt: ago(55),
     updatedAt: ago(55),
   });
+  hub.skills.set('skill_release_notes', {
+    id: 'skill_release_notes',
+    userId,
+    name: 'release-notes',
+    description: 'Write release notes from merged pull requests, grouped by area, in plain language.',
+    instructions: '# Release notes\n\nList what changed and why it matters. Leave out internal refactors.',
+    source: 'catalog',
+    draft: true,
+    origin: { repository: 'github/awesome-copilot', folder: 'skills/release-notes', commit: '3f9c1d7a5b2e4c6081a9d0e7f4b3a2c1d5e6f708', license: 'MIT', importedAt: ago(30) },
+    createdAt: ago(30),
+    updatedAt: ago(30),
+  });
 
   // -- approvals, forms, takeovers, drafts, suggestions ------------------------
   hub.approvals.set('appr_1', {

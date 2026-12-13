@@ -1,4 +1,4 @@
-import { BotdeskError, newId, type Id, type Skill, type SkillInput } from '@botdesk/shared';
+import { BotdeskError, newId, type Id, type Skill, type SkillInput, type SkillOrigin } from '@botdesk/shared';
 import { validateSkillInput } from '@botdesk/agent';
 import type { HubContext } from '../context';
 import { createMonotonicClock, getOwned } from '../util/docs';
@@ -42,7 +42,16 @@ export class SkillsServiceImpl implements SkillService {
 
   async save(
     userId: Id,
-    input: { name: string; description: string; instructions: string; source: Skill['source']; draft?: boolean; botId?: Id },
+    input: {
+      name: string;
+      description: string;
+      instructions: string;
+      source: Skill['source'];
+      draft?: boolean;
+      botId?: Id;
+      /** Where an imported skill came from. */
+      origin?: SkillOrigin;
+    },
   ): Promise<Skill> {
     const value = validated(input);
     const count = await this.hub.store.count(SKILLS_COLLECTION, { userId });
@@ -58,6 +67,7 @@ export class SkillsServiceImpl implements SkillService {
       instructions: value.instructions,
       source: input.source,
       draft: input.draft ?? false,
+      ...(input.origin ? { origin: input.origin } : {}),
       createdAt: now,
       updatedAt: now,
       ...(input.botId ? { authorBotId: input.botId } : {}),
