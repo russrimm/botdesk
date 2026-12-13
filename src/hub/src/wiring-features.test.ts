@@ -48,6 +48,7 @@ const ALL_KEYS = [
   FEATURE_KEYS.suggestions,
   FEATURE_KEYS.initiative,
   FEATURE_KEYS.recordings,
+  FEATURE_KEYS.skillImport,
   FEATURE_KEYS.scheduler,
   FEATURE_KEYS.initiativeJob,
 ];

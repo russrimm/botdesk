@@ -25,6 +25,7 @@ import { RoutineScheduler } from './routines/scheduler';
 import { RoutineServiceImpl } from './routines/service';
 import { WatchChecker } from './routines/watch';
 import { PORT_KEYS, registerService, SERVICE_KEYS, type BotService } from './services/types';
+import { SKILL_IMPORT_SERVICE_KEY, SkillImportServiceImpl } from './skill-import/service';
 import { InitiativeJob, InitiativeService } from './suggestions/initiative';
 import { INITIATIVE_SERVICE_KEY } from './suggestions/routes';
 import { SUGGESTION_SERVICE_KEY, SuggestionServiceImpl } from './suggestions/service';
@@ -39,6 +40,7 @@ export const FEATURE_KEYS = {
   suggestions: SUGGESTION_SERVICE_KEY,
   initiative: INITIATIVE_SERVICE_KEY,
   recordings: RECORDING_SERVICE_KEY,
+  skillImport: SKILL_IMPORT_SERVICE_KEY,
   scheduler: 'routineScheduler',
   initiativeJob: 'initiativeJob',
 } as const;
@@ -148,13 +150,13 @@ function createVoiceBackends(ctx: HubContext): VoiceBackends | undefined {
 }
 
 /**
- * Registers feature services (routines, connectors, mail, phone calls, push, suggestions, teach, telemetry) on
+ * Registers feature services (routines, connectors, mail, phone calls, push, suggestions, teach, skill import, telemetry) on
  * `ctx.services`. OWNED BY hub-features (H2). Runs after `registerCoreServices`; core services are looked up lazily at call
  * time, so the order of registration never matters.
  *
  * Registered under `SERVICE_KEYS`: `push`, `mail`, `connectors`, `routines`, `inputTap`, `phone`; under `PORT_KEYS`: the
  * agent ports `port:mail`, `port:routines`, `port:connectors`, `port:phone`; under `FEATURE_KEYS`: `suggestions`,
- * `initiative`, `recordings`, `routineScheduler`, `initiativeJob`.
+ * `initiative`, `recordings`, `skillImport`, `routineScheduler`, `initiativeJob`.
  *
  * Timers, ports and exporters (routine scheduler, initiative job, mail provider, telemetry) start only when `background`
  * is true; by default that is "not in test mode". Everything stops in `ctx.onClose`; live phone calls are hung up even
@@ -234,6 +236,12 @@ export async function registerFeatureServices(
     .catch((err: unknown) =>
       ctx.log.warn({ err: errorMessage(err) }, 'could not recover open recordings'),
     );
+
+  registerService(
+    ctx,
+    FEATURE_KEYS.skillImport,
+    new SkillImportServiceImpl(ctx, env.githubToken ? { token: env.githubToken } : {}),
+  );
 
   // What the agent can do with mail, routines and connectors goes through these ports.
   registerService(

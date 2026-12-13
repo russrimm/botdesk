@@ -103,6 +103,11 @@ controller = `human` (agent paused; frames stream; input events forwarded) → h
 **Teach by demonstration.** Start a recording on a screen (≤10 min): human takes control, hub records input events with
 `describeAt` target info + key frames; stop → the model drafts a **Skill** (`draft: true`) from the trace.
 
+**Importing skills.** Skills > Import skills reads a GitHub repository that follows the Agent Skills layout (folders with
+a `SKILL.md`) through the hub, never through the browser. The hub pins a listing to one commit, checks every file against
+the hash the tree gives it, and saves the chosen skills as drafts with `source: 'catalog'` and an `origin`. Only the
+instructions are imported; the text is untrusted and is cleaned, shown as source and never acted on (`docs/SECURITY.md`).
+
 **Phone calls** (optional, off by default; `docs/VOICE-CALLS.md`). `phone_call` plans the call through the hub's policy
 (E.164, country allow-list, deny list, limits) and always shows an approval card (number, purpose, every fact the voice
 model may share, limits, estimated maximum cost); only a number the owner allowed in advance can be called from background
@@ -204,6 +209,7 @@ answers `computer_unavailable: The aca-sandbox backend is not configured: set SA
 | `WSL_AUTO_SETUP`, `WSL_ENABLE_VNC`, `WSL_HEADLESS_BROWSER`, `WSL_PORT` | `local-linux-desktop`: set up the distro on first start, expose VNC on loopback, run the browser headless, server port | off, off, off, 18080 |
 | `COMPUTER_HEADLESS`, `COMPUTER_LAUNCH_ARGS`, `COMPUTER_ALLOW_PRIVATE_HOSTS`, `COMPUTER_IDLE_SUSPEND_MINUTES` | `local-chromium` window, extra Chromium switches, hosts exempt from the private-range block (demos only), idle suspension for every backend | headless, none, none, `LIMITS.computer.idleSuspendMinutes` |
 | `MAIL_PROVIDER`, `MAIL_DOMAIN` | `local` (SMTP sink) or `graph` | `local`, `mail.botdesk.local` |
+| `GITHUB_TOKEN` | Optional. Raises GitHub's limit for importing skills from 60 to 5,000 requests an hour; sent to `api.github.com` and `raw.githubusercontent.com` only | – |
 | `VOICE_CALLS_ENABLED`, `TWILIO_*`, `VOICE_REALTIME_*`, `VOICE_*` | Outbound phone calls: master switch, the Twilio account, the realtime voice model, allowed countries, limits and cost rates (`docs/VOICE-CALLS.md` section 7) | off, –, –, see the doc |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Web push | generated locally |
 | `APPLICATIONINSIGHTS_CONNECTION_STRING` | Telemetry | – |

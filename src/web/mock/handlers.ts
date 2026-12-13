@@ -27,6 +27,7 @@ import { BotdeskError, LIMITS, normalizePhoneNumber } from '@botdesk/shared';
 import { DEMO_NUMBER, DENTIST, phoneConfig } from './calls';
 import type { Scenarios } from './scenarios';
 import type { ScreenHub } from './screens';
+import { skillImportHandlers } from './skillImport';
 import { fromNow, type MockHub } from './state';
 
 export interface HandlerContext<K extends Endpoint> {
@@ -633,6 +634,7 @@ export function createHandlers(hub: MockHub, scenarios: Scenarios, screens: Scre
       hub.skills.delete(p(params, 'skillId'));
       return { ok: true };
     },
+    ...skillImportHandlers(hub, userId),
 
     // -- routines ---------------------------------------------------------------------
     'GET /api/routines': ({ query }) => ({

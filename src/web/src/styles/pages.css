@@ -449,6 +449,212 @@
   }
 }
 
+/* skills: import from GitHub */
+.import {
+  display: grid;
+  gap: 16px;
+}
+
+.import__source {
+  display: grid;
+  gap: 12px;
+}
+
+.import__custom {
+  display: grid;
+  gap: 12px 16px;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  align-items: start;
+}
+
+.import__custom > :first-child,
+.import__custom-go {
+  grid-column: 1 / -1;
+}
+
+.import__meta {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
+}
+
+.import__browser {
+  display: grid;
+  gap: 20px;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.import__list-pane,
+.import__preview {
+  min-width: 0;
+}
+
+.import__list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.import__count {
+  margin: 0;
+  font-size: 13px;
+}
+
+.import__hint {
+  padding: 28px 12px;
+  text-align: center;
+}
+
+.import__summary {
+  font-size: 20px;
+}
+
+.import__options {
+  padding-top: 4px;
+}
+
+.import-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 8px 12px;
+  align-items: start;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.import-row[data-selected='true'] {
+  border-color: var(--accent-line);
+  background: color-mix(in srgb, var(--accent-soft) 45%, var(--surface));
+}
+
+.import-row input[type='checkbox'] {
+  width: 20px;
+  height: 20px;
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+}
+
+.import-row__body {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.import-row__name {
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.import-row__desc {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  color: var(--ink-2);
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+
+.import-row__desc--problem {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.import-row__hint {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: 13px;
+}
+
+.import-row__actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.import-notes {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.import-preview__title {
+  font-size: 20px;
+  overflow-wrap: anywhere;
+}
+
+.import-preview__title:focus {
+  outline: none;
+}
+
+.import__back {
+  justify-self: start;
+}
+
+.import-preview__text {
+  max-height: 50dvh;
+  margin: 0;
+  padding: 12px 14px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-3);
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+@media (min-width: 900px) {
+  .import__browser {
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+    align-items: start;
+  }
+
+  .import__preview {
+    position: sticky;
+    top: 0;
+    max-height: 56dvh;
+    overflow: auto;
+  }
+
+  .import__back {
+    display: none;
+  }
+}
+
+@media (max-width: 899px) {
+  /* One pane at a time: the list, or the preview of one skill (with a way back) and nothing above it. */
+  .import--previewing > :not(.import__browser),
+  .import--previewing .import__list-pane {
+    display: none;
+  }
+
+  .import:not(.import--previewing) .import__preview {
+    display: none;
+  }
+}
+
+@media (max-width: 520px) {
+  .import-row {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .import-row__actions {
+    grid-column: 2;
+    justify-content: flex-start;
+  }
+}
+
 /* notifications */
 .notif {
   width: 100%;

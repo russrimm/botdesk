@@ -122,6 +122,143 @@ export interface SkillInput {
   instructions: string;
 }
 
+// -- importing skills from GitHub catalogs --------------------------------------------------------------------------
+
+/** One entry of the "Import skills" source menu. */
+export interface SkillSource {
+  id: string;
+  name: string;
+  /** GitHub `owner/repo`. */
+  repository: string;
+  /** Where in the repository the skill folders live (`skills`); the whole repository when omitted. */
+  folder?: string;
+  description: string;
+}
+
+/** Which repository to read: a menu entry (`sourceId`), or any public GitHub repository. */
+export interface SkillListRequest {
+  sourceId?: string;
+  /** `owner/repo`. Required without `sourceId`. */
+  repository?: string;
+  /** Branch or tag; the repository's default branch when omitted. */
+  ref?: string;
+  /** Folder to look in, such as `skills`; the whole repository when omitted. */
+  folder?: string;
+  /** Read GitHub again instead of using what the hub kept for the last few minutes. */
+  refresh?: boolean;
+}
+
+/** A folder with a SKILL.md, as listed from the repository's file tree (nothing is downloaded for this). */
+export interface SkillCandidate {
+  /** Path of the skill's folder in the repository; unique, and the key of every later request. */
+  folder: string;
+  /** Size of SKILL.md in bytes. */
+  bytes: number;
+  /** Files next to SKILL.md (scripts, references, assets) that an import leaves out. */
+  extraFiles: number;
+  /** The user already imported this folder from this repository. */
+  imported: boolean;
+}
+
+export interface SkillListing {
+  /** Canonical `owner/repo`. */
+  repository: string;
+  /** The repository's page on GitHub. */
+  url: string;
+  /** The branch or tag that was read. */
+  ref: string;
+  /** The commit every later request is pinned to: the text previewed is the text imported. 40 hexadecimal characters. */
+  commit: string;
+  /** The folder that was looked in; empty for the whole repository. */
+  folder: string;
+  /** License GitHub detected for the repository (SPDX id or name). Absent when GitHub found none: each skill may then state its own. */
+  license?: string;
+  skills: SkillCandidate[];
+  /** The repository has more skills than are listed. */
+  truncated: boolean;
+  /** How many more skills this user may still have. */
+  room: number;
+  /** How many skills can be imported at once. */
+  maxSelect: number;
+}
+
+/** What the hub learned by reading one SKILL.md. */
+export interface SkillDetail {
+  folder: string;
+  /** `ready`: can be imported. `blocked`: cannot be, see `reason`. `error`: SKILL.md could not be read just now; try again. */
+  state: 'ready' | 'blocked' | 'error';
+  reason?: string;
+  name?: string;
+  /** As it would be saved (shortened to the limit when it was longer). */
+  description?: string;
+  /** Characters of instructions that would be saved. */
+  chars?: number;
+  /** The user already has a skill with this name. */
+  nameTaken?: boolean;
+}
+
+/** A pinned selection: the repository and commit from a listing. */
+export interface SkillPin {
+  /** Canonical `owner/repo` from the listing. */
+  repository: string;
+  commit: string;
+}
+
+export interface SkillNote {
+  tone: 'info' | 'warn';
+  text: string;
+}
+
+export interface SkillPreview {
+  folder: string;
+  state: 'ready' | 'blocked';
+  reason?: string;
+  name?: string;
+  description?: string;
+  /** What a Bot would read, as Markdown source (not rendered, so hidden comments show), with invisible characters removed. */
+  instructions: string;
+  /** `instructions` shows only the start of a longer text. */
+  cut: boolean;
+  chars: number;
+  /** Size of SKILL.md in bytes. */
+  bytes: number;
+  /** Invisible characters taken out of the text. */
+  removed: number;
+  /** HTML comments in the instructions: a Markdown viewer hides them, a Bot reads them. */
+  htmlComments: number;
+  license?: string;
+  notes: SkillNote[];
+}
+
+export interface SkillImportRequest extends SkillPin {
+  folders: string[];
+  /** A skill with the same name exists: leave the new one out, or save it with a number added to its name. */
+  onNameTaken: 'skip' | 'number';
+  /** Import a folder that was imported from this repository before. Off by default: it is skipped. */
+  again?: boolean;
+  /** Skip the review step and publish at once. Off by default: imported skills are drafts. */
+  publish?: boolean;
+}
+
+export interface SkillImportOutcome {
+  folder: string;
+  status: 'imported' | 'skipped' | 'failed';
+  skillId?: Id;
+  /** The name it was saved under. */
+  name?: string;
+  reason?: string;
+  notes: SkillNote[];
+}
+
+export interface SkillImportResult {
+  repository: string;
+  commit: string;
+  results: SkillImportOutcome[];
+  imported: number;
+  skipped: number;
+  failed: number;
+}
+
 export interface CustomConnectorInput {
   name: string;
   kind: 'mcp-remote' | 'mcp-command';
@@ -274,6 +411,16 @@ export interface ApiEndpoints {
   'POST /api/skills': { req: SkillInput; res: { skill: Skill } };
   'PATCH /api/skills/:skillId': { req: Partial<SkillInput> & { draft?: boolean }; res: { skill: Skill } };
   'DELETE /api/skills/:skillId': { res: Ok };
+  /** The menu of the "Import skills" dialog: GitHub repositories known to follow the Agent Skills layout. */
+  'GET /api/skills/import/sources': { res: { sources: SkillSource[] } };
+  /** Lists the skill folders of a repository (one GitHub tree call, cached for a few minutes) and pins them to a commit. */
+  'POST /api/skills/import/list': { req: SkillListRequest; res: SkillListing };
+  /** Reads up to `LIMITS.skillImport.maxPerDescribe` SKILL.md files at the pinned commit: names, descriptions, what blocks an import. */
+  'POST /api/skills/import/describe': { req: SkillPin & { folders: string[] }; res: { skills: SkillDetail[] } };
+  /** One skill's text as the Bot would read it, with what an import leaves out. */
+  'POST /api/skills/import/preview': { req: SkillPin & { folder: string }; res: { preview: SkillPreview } };
+  /** Imports the chosen folders as `source: 'catalog'` skills (drafts unless `publish`). */
+  'POST /api/skills/import': { req: SkillImportRequest; res: SkillImportResult };
 
   // -- routines ---------------------------------------------------------------
   'GET /api/routines': { query: { botId?: string }; res: { routines: Routine[] } };

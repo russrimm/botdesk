@@ -41,6 +41,11 @@ export const LIMITS = {
   vault: {
     csvMaxBytes: 5 * 1024 * 1024,
   },
+  skillImport: {
+    /** Skills imported in one go, and skills whose descriptions are read in one request. */
+    maxPerImport: 25,
+    maxPerDescribe: 50,
+  },
   secureForm: {
     /** Unsaved secure-form values are kept in memory only, and expire. */
     valueTtlMs: 30 * 60 * 1000,

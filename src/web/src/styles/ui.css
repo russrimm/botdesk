@@ -615,6 +615,11 @@
   width: min(760px, 100%);
 }
 
+.dialog--xl {
+  width: min(1060px, 100%);
+  max-height: min(92dvh, 860px);
+}
+
 .dialog__head {
   display: flex;
   align-items: center;
