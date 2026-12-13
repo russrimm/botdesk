@@ -47,8 +47,12 @@ export async function startHub(
     hub,
     url: `http://${host}:${port}`,
     async close() {
-      await app.close();
-      await hub.close();
+      try {
+        await app.close();
+      } finally {
+        // The hub's own hooks and the store close even when the server could not close cleanly.
+        await hub.close();
+      }
     },
   };
 }

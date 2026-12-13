@@ -68,7 +68,7 @@ All settings come from the environment (`src/config.ts` validates them; empty va
 | `PORT`, `HOST` | `8787`; `127.0.0.1` under `AUTH_MODE=dev`, `0.0.0.0` under `entra` | Listen address. Dev auth signs everybody in as one user, so the hub only listens on this machine unless `HOST` says otherwise (and warns when it does). |
 | `BOTDESK_HOME` | `%LOCALAPPDATA%\botdesk` (`$XDG_DATA_HOME/botdesk`) | Data directory (see below). |
 | `WEB_DIST` | `src/web/dist` | Built PWA, served at `/` (entry points `no-cache`, `assets/` immutable for a year). |
-| `PUBLIC_BASE_URL` | – | Public origin; in `entra` mode WebSocket handshakes must come from it (or the request host). |
+| `PUBLIC_BASE_URL` | – | Public origin; in `entra` mode WebSocket handshakes must come from it (or the request host). Phone calls need it: it is the https origin the carrier calls, and the carrier's signatures are checked against it (never against the `Host` header). |
 | `LOG_LEVEL` | `info` | pino level. Secrets are never logged; test mode is silent. |
 | `MODEL_MODE` | `foundry` if `FOUNDRY_ENDPOINT` is set, else `scripted` | `foundry` or `scripted`. |
 | `FOUNDRY_ENDPOINT`, `FOUNDRY_DEPLOYMENT` | – , `gpt-6-luna` | Responses API endpoint and deployment (Entra auth via `DefaultAzureCredential`). |
@@ -91,6 +91,16 @@ All settings come from the environment (`src/config.ts` validates them; empty va
 | `W365_ROUTE`, `W365_GATEWAY_URL`, `W365_BLUEPRINT_ID`, `W365_AGENT_IDENTITY_ID`, `W365_AGENT_USER`, `W365_GATEWAY_MAX_COMPUTERS`, `W365_BROWSER_MODE` | `session-api`, derived from `AZURE_TENANT_ID`, –, –, –, `1`, `chromium` | `w365-agents` through the Agent 365 Tooling Gateway (`W365_ROUTE=gateway`, validated live with real Cloud PC sessions). It needs `AZURE_TENANT_ID` and the three agent settings (`scripts/w365-agent-setup.ps1` creates them); `W365_TOKEN_SCOPE` is then optional and defaults to the Windows 365 for Agents MCP scope. All computers sign in as one agent user, so one runs at a time unless `W365_GATEWAY_MAX_COMPUTERS` is raised. `W365_BROWSER_MODE` (`chromium`, `legacy` or `default`) picks how the Cloud PC drives Edge. There is no human take-over on this route. See `docs/BACKENDS-MICROSOFT.md`. |
 | `WSL_AUTO_SETUP`, `WSL_ENABLE_VNC`, `WSL_HEADLESS_BROWSER`, `WSL_PORT` | off, off, off, `18080` | `local-linux-desktop`: create the dedicated distro on first start (slow), noVNC on loopback, headless browser, server port. Run `scripts\wsl-setup.ps1` and `npm run build:computer` first. |
 | `MAIL_PROVIDER`, `MAIL_DOMAIN`, `VAPID_*` | `local`, `mail.botdesk.local`, – | Mail and push (hub-features). |
+| `VOICE_CALLS_ENABLED` | off | Master switch for outbound phone calls (`docs/VOICE-CALLS.md`). A user's own Phone calls setting (default off) must be on as well. With a setting missing the hub keeps running, calls stay off, and `GET /api/phone/config` names what is missing. |
+| `VOICE_CARRIER` | `twilio` | The carrier adapter (`twilio` is the only one). |
+| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER` | – | The Twilio account SID (`AC` and 32 hex digits), its auth token (**secret**: the REST credentials and the webhook signature key, never logged; a Key Vault reference in Azure, `.env` locally) and the number calls come from (E.164). |
+| `TWILIO_API_BASE` | `https://api.twilio.com` | Only the tests and the dev demo change it, and only to a loopback address (https is required otherwise). |
+| `VOICE_REALTIME_ENDPOINT`, `VOICE_REALTIME_DEPLOYMENT` | `FOUNDRY_ENDPOINT`, – | The resource and the deployment of the realtime voice model (a GPT realtime model today, MAI Realtime 1 once its limited-access preview is registered). |
+| `VOICE_REALTIME_TOKEN_SCOPE`, `VOICE_REALTIME_VOICE`, `VOICE_REALTIME_AUDIO` | `https://cognitiveservices.azure.com/.default`, `alloy`, `g711_ulaw` | The Entra scope for the realtime endpoint (try `https://ai.azure.com/.default` on a 401), the voice, and the audio format asked of the model (`g711_ulaw` passes the carrier audio through; `pcm16` is 24 kHz PCM, resampled in the hub). |
+| `VOICE_TRANSCRIPTION_DEPLOYMENT` | – | Name of a transcription deployment. Azure needs one to transcribe the other party; without it only the assistant's side is transcribed. |
+| `VOICE_ALLOWED_COUNTRIES` | `1` | Calling codes the hub allows, comma-separated (`1` is the United States and Canada; the others the Settings page offers are 44, 353, 61, 64, 49, 33, 34, 39, 31, 52, 81). |
+| `VOICE_MAX_CALL_MINUTES`, `VOICE_MAX_CONCURRENT_CALLS`, `VOICE_MAX_CALLS_PER_DAY`, `VOICE_DAILY_SPEND_CAP_USD`, `VOICE_MAX_HOLD_SECONDS` | `30`, `2`, `10`, `5`, `300` | Hub ceilings (allowed 1 to 30, 1 to 10, 1 to 100, 0.5 to 1000, 30 to 1800). A user's Phone calls settings can lower them, never raise them. The per-day limits are per user and rolling 24 hours. |
+| `VOICE_RATE_CARRIER_PER_MINUTE`, `VOICE_RATE_MODEL_PER_MINUTE`, `VOICE_RATE_AMD_PER_CALL` | `0.02`, `0.1`, `0.0075` | USD inputs of the cost estimate behind the approval card and the spend cap (an estimate, not a bill; `docs/VOICE-CALLS.md` section 8). |
 
 Data directory layout: `botdesk.db` (sqlite store), `keys/` (local key), `computers/<userId>/` (browser profile + workspace),
 `artifacts/<userId>/<id>` (attachment bytes).
@@ -105,12 +115,13 @@ Data directory layout: `botdesk.db` (sqlite store), `keys/` (local key), `comput
 | Agent ports | `src/ports/index.ts#buildAgentPorts(hub, userId)`: every port is bound to the user and refuses a `RunContext` of another user. |
 | Computers | `services/computers/`: `manager.ts` (lifecycle, leases, controller, viewers, idle suspend), `leased.ts` (pausable, restricted `Computer` a run sees), `factory.ts` (backend registry, `local-chromium`, `mock`), `backends.ts` (the other five backends), `state-store.ts` (sealed state for ephemeral computers), `frames.ts` (one frame subscription per screen). |
 | Runs | `services/runs/`: `service.ts` (scheduling, Stop now, redirect), `model.ts` (Foundry or scripted), `script.ts` (dev script format), `history.ts`. |
+| Phone calls | `telephony/`: `provider.ts` (the carrier port), `providers/twilio.ts`, `realtime-client.ts` (the Realtime WebSocket client), `audio.ts` (mu-law and PCM16), `instructions.ts` (what the voice model is told, the AI disclosure), `policy.ts` (dial policy), `session.ts` (one call), `signals.ts` (hold and silence heuristics), `service.ts`, `routes.ts` (REST under `/api/phone/*` and `/api/calls/*`, and the carrier's `/hooks/telephony/*`), `demo.ts`, `testing.ts` (the fake carrier and the fake Realtime server). The agent's port is `ports/features/phone-port.ts`. |
 
 ### Hooks for other modules
 
 - Feature services (H2) register in `registerFeatureServices(ctx)` and may use any core service via `core(hub)`.
   The agent's optional ports come from objects registered under `PORT_KEYS` (`'port:mail'`, `'port:routines'`,
-  `'port:connectors'`); `buildAgentPorts` includes each only when present. The `push` service, if registered, is called by
+  `'port:connectors'`, `'port:phone'`); `buildAgentPorts` includes each only when present. The `push` service, if registered, is called by
   `notifications.notify`.
 - `SERVICE_KEYS.inputTap`: an object with `onHumanInput({ userId, screenId, event, computer })`, called for every accepted
   human input event (teach by demonstration).
@@ -170,6 +181,15 @@ exactly one of `text`, `call {name,args,callId?}`, `calls[]`, `computer {actions
 Responses API items, optional `status`), `incomplete`, or `error`, plus an optional `delayMs` (0-60000). Without `reset`
 the steps are appended; at most 1000 steps per request. The format is documented next to its parser in
 `src/services/runs/script.ts`.
+
+## Phone calls (optional, off by default)
+
+[`docs/VOICE-CALLS.md`](../../docs/VOICE-CALLS.md) is the guide. `TelephonyService` is registered under `SERVICE_KEYS.phone` and always exists; the carrier's routes answer 404 until a carrier is installed. `wiring-features.ts` installs the real Twilio adapter and Realtime client only when `VOICE_CALLS_ENABLED` is true and every setting calls need is present. Otherwise the agent is not offered the `phone_call` tool, and `GET /api/phone/config` names what is missing.
+
+- **Carrier callbacks** (`/hooks/telephony/status/:callId`, `/hooks/telephony/amd/:callId`, the WebSocket `/hooks/telephony/stream/:callId` and the WebSocket `/hooks/telephony/selftest`) are outside Entra sign-in. The carrier's signature authenticates them (the stream also by a per-call token), and `auth.ts` never trusts principal headers there.
+- **Dev demo** (`AUTH_MODE=dev` only): Settings > Phone calls > **Play a demo call** (`POST /api/dev/phone/demo`) plays a scripted call through the real bridge against a fake carrier and a fake voice model on loopback. It is labeled Demo and never touches a real carrier.
+- **Tests**: `npx vitest run src/hub/src/telephony` from the repository root. They run against `FakeCarrier` and `FakeRealtimeServer` (`telephony/testing.ts`): no network, account or phone.
+- Call sessions live in memory, so telephony needs exactly one hub replica, and a restart ends live calls.
 
 ## Security notes
 

@@ -12,6 +12,9 @@ import type {
   MailAddress,
   MailMessage,
   Message,
+  PhoneCall,
+  PhoneConfig,
+  PhoneTranscriptEntry,
   Recording,
   Routine,
   RoutineRun,
@@ -113,6 +116,12 @@ export interface AppState {
   notifications: Record<Id, AppNotification>;
   connectors: Record<Id, Connector>;
   recordings: Record<Id, Recording>;
+  /** Phone calls the app has seen (events, or fetched when a call card needed one). */
+  calls: Record<Id, PhoneCall>;
+  /** Transcript lines per call, ordered by `seq`. Events append; a fetch merges the lines that came before. */
+  callTranscripts: Record<Id, PhoneTranscriptEntry[]>;
+  /** What this hub can do about phone calls (null until the Settings card asked). */
+  phoneConfig: PhoneConfig | null;
   /** Newest first. */
   mailInbox: MailMessage[];
   computer: ComputerRecord | null;
@@ -147,6 +156,9 @@ export function createInitialState(overrides: { lastRead?: Record<string, string
     notifications: {},
     connectors: {},
     recordings: {},
+    calls: {},
+    callTranscripts: {},
+    phoneConfig: null,
     mailInbox: [],
     computer: null,
     screens: {},

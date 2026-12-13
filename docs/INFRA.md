@@ -44,6 +44,8 @@ flowchart LR
     foundry["Existing Foundry account<br/>cog-jsiqy33thzkaa, gpt-6-luna<br/>rg-bropilot-harness"]
     w365["Windows 365 for Agents<br/>tenant level, manual"]
     mailbox["Microsoft Graph mailbox<br/>tenant level, manual"]
+    voice["Foundry account for voice<br/>realtime and transcription deployments<br/>optional, in a region that offers them"]
+    twilio["Twilio<br/>outbound phone calls, optional"]
 
     user -->|"HTTPS, Entra sign-in"| hub
     operator -->|"azd up (ARM only)"| rg
@@ -58,6 +60,9 @@ flowchart LR
     hub -->|"OpenTelemetry"| mon
     hub -.->|"optional"| w365
     hub -.->|"optional"| mailbox
+    hub -.->|"Realtime WebSocket, optional"| voice
+    hub -.->|"REST: place calls, optional"| twilio
+    twilio -.->|"signed callbacks and media stream"| hub
     acr -.->|"image pull"| hub
     acr -.->|"image pull as id-sandboxes"| pool
     sbg -.->|"state volume as id-sandboxes (public mode only)"| st
@@ -99,7 +104,7 @@ Every resource carries the tag `azd-env-name`; the hub also carries `azd-service
 | Private endpoints | `pe-<key vault>`, `pe-<storage>`, `pe-<cosmos>` | Sub-resources `vault`, `blob`, `Sql`; each registers in its private DNS zone. About 7 USD a month each | The only way to reach the three data stores when public access is off. The Cosmos account may be in another region than the endpoint (`COSMOS_LOCATION`) |
 | Private DNS zones | `privatelink.vaultcore.azure.net`, `privatelink.blob.core.windows.net`, `privatelink.documents.azure.com` | Linked to the virtual network, no auto-registration | Make the normal service hostnames resolve to the private addresses inside the network (public cloud zone names) |
 | Container Apps environment | `cae-<token>` | Workload-profiles environment, **Consumption** profile only; in private networking mode joined to `snet-environment` with external ingress | Custom-container session pools need workload profiles; no dedicated plan to pay for. The network cannot be added later |
-| Hub container app | `ca-hub-<token>` | 0.5 vCPU / 1 GiB, **min 1 / max 1**, external ingress on 8787, single-revision mode, Entra authentication | The scheduler runs in the process, so exactly one replica |
+| Hub container app | `ca-hub-<token>` | 0.5 vCPU / 1 GiB, **min 1 / max 1**, external ingress on 8787, single-revision mode, Entra authentication | The scheduler runs in the process, and so does every live phone call, so exactly one replica (section 10) |
 | Cosmos DB account | `cosmos-<token>` | NoSQL, **serverless**, Session consistency, **local (key) auth disabled**, TLS 1.2, one region (`COSMOS_LOCATION`, default the primary region), **public network access disabled** in private networking mode | Pay per request; Entra-only |
 | Cosmos database and containers | `botdesk`: `docs`, `events` | `docs`: partition `/userId`, container TTL on with no default expiry (per-item `ttl` works). `events`: partition `/userId`, default TTL 30 days | `docs` is the hub's generic document store; `events` is reserved for event and audit streams |
 | Key Vault | `kv-<token>` | Standard, **RBAC authorization**, soft delete 7 days, **purge protection**, **public network access disabled** in private networking mode | Envelope-encryption key and app secrets. Keys and secrets are created through ARM, which the network setting does not affect |
@@ -128,6 +133,7 @@ The hub validates its environment with zod, which rejects empty URLs, so optiona
 | Computers | `COMPUTER_BACKEND`, `SANDBOX_GROUP`, `SANDBOX_REGION`, `SANDBOX_IDENTITY_ID`, `SESSION_POOL_ENDPOINT`, `SANDBOX_IMAGE` (after the hook builds it) |
 | Optional | `PLAYWRIGHT_WORKSPACE_ID`, `PLAYWRIGHT_REGION`, `PLAYWRIGHT_SECRET_STORE_ID`, `W365_POOL_ID`, `W365_SESSION_API`, `W365_TOKEN_SCOPE`, `W365_ROUTE`, `W365_BLUEPRINT_ID`, `W365_AGENT_IDENTITY_ID`, `W365_AGENT_USER`, `W365_GATEWAY_URL`, `W365_GATEWAY_MAX_COMPUTERS`, `MAIL_PROVIDER`, `MAIL_DOMAIN`, `GRAPH_MAILBOX` |
 | Web push | `VAPID_PUBLIC_KEY`, `VAPID_SUBJECT`, and `VAPID_PRIVATE_KEY` as a Key Vault secret reference |
+| Phone calls | Only when `ENABLE_VOICE_CALLS=true`: `VOICE_CALLS_ENABLED=true`, `TWILIO_AUTH_TOKEN` as a Key Vault secret reference (`twilio-auth-token`), `VOICE_REALTIME_AUDIO`, `VOICE_ALLOWED_COUNTRIES`, and, when set, `TWILIO_ACCOUNT_SID`, `TWILIO_FROM_NUMBER`, `VOICE_REALTIME_ENDPOINT`, `VOICE_REALTIME_DEPLOYMENT`, `VOICE_TRANSCRIPTION_DEPLOYMENT`, `VOICE_REALTIME_VOICE`, `VOICE_REALTIME_TOKEN_SCOPE`, `VOICE_MAX_CALL_MINUTES`, `VOICE_MAX_CALLS_PER_DAY`, `VOICE_DAILY_SPEND_CAP_USD`, `VOICE_MAX_HOLD_SECONDS` (section 10) |
 | Telemetry | `APPLICATIONINSIGHTS_CONNECTION_STRING` |
 
 Beyond `docs/ARCHITECTURE.md`, the template adds `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`,
@@ -144,18 +150,19 @@ values so `what-if` can list every one of them.
 | 1 | `id-hub` | Container Registry | AcrPull | Pull the hub image |
 | 2 | `id-sandboxes` | Container Registry | AcrPull | Pull the computer image for the session pool and sandbox disk images |
 | 3 | `id-hub` | Key Vault **key** `vault-kek` | Key Vault Crypto User | Wrap and unwrap data keys (see hardening for a tighter role) |
-| 4 | `id-hub` | Key Vault | Key Vault Secrets User | Container Apps resolves the Entra client secret and VAPID private key references |
+| 4 | `id-hub` | Key Vault | Key Vault Secrets User | Container Apps resolves the Entra client secret and VAPID private key references (and, with phone calls on, the Twilio auth token reference) |
 | 5 | Deployer (`AZURE_PRINCIPAL_ID`) | Key Vault | Key Vault Secrets Officer | Data-plane secret management from a network that can reach the vault. The hooks do not need it: they write secrets through ARM, which only needs the deployer's Owner or Contributor role (skipped when the principal is empty) |
 | 6 | `id-hub` | Storage account | Storage Blob Data Contributor | `botdesk-artifacts` and `session-state` (account scope: the hub also creates a container when it is missing) |
 | 7 | `id-sandboxes` | Storage container `computer-state` | Storage Blob Data Contributor | Sandbox blob volume for computer state |
 | 8 | `id-hub` | Sandbox group | Container Apps SandboxGroup Data Owner | Create and operate sandboxes (data plane) |
 | 9 | `id-hub` | Session pool | Azure ContainerApps Session Executor | Allocate and call sessions |
-| 10 | `id-hub` | Foundry account `cog-jsiqy33thzkaa` (other resource group) | Cognitive Services OpenAI User | Responses API calls. Its data actions include `OpenAI/responses/*` |
+| 10 | `id-hub` | Foundry account `cog-jsiqy33thzkaa` (other resource group) | Cognitive Services OpenAI User | Responses API calls. Its data actions include `OpenAI/responses/*`, and also `OpenAI/deployments/realtime/action` (read from the role definition), so the same role covers the Realtime WebSocket of phone calls |
 | 11 | Playwright workspace identity | Key Vault | Key Vault Secrets User | Secret store credentials (only when the workspace is deployed) |
 | 12 | `id-hub` | Playwright workspace | Playwright Workspace Contributor | Connect to hosted browsers (only when deployed; see section 12) |
 | 13 | `id-hub` | Cosmos database `botdesk` | Cosmos DB Built-in Data Contributor (SQL role `00000000-0000-0000-0000-000000000002`) | Read and write documents. This is a Cosmos data-plane role, scoped to the database |
+| 14 | `id-hub` | A second Foundry account (only when `VOICE_FOUNDRY_ACCOUNT_NAME` is set and differs from the existing account; same subscription) | Cognitive Services OpenAI User | The Realtime WebSocket of phone calls, when the realtime deployment lives there (section 10). Added by the template; it creates no deployment |
 
-Totals: 10 Azure role assignments without Playwright, 12 with it, plus the Cosmos SQL role assignment.
+Totals: 10 Azure role assignments without Playwright, 12 with it, plus the Cosmos SQL role assignment, and one more on a second Foundry account when phone calls use one.
 The hub has no control-plane rights on the BotDesk resource group (no Contributor, no Owner): it cannot change infrastructure.
 
 Role IDs: AcrPull `7f951dda-4ed3-4680-a7ca-43fe172d538d`, Key Vault Crypto User `12338af0-0e69-4776-bea7-57ae8d297424`,
@@ -168,7 +175,8 @@ Storage Blob Data Contributor `ba92f5b4-2d11-453d-a403-e96b0029c9fe`, SandboxGro
 
 The hub sits behind Container Apps authentication (Easy Auth) with Microsoft Entra: single tenant, unauthenticated requests
 are redirected to sign-in. These paths bypass sign-in: `/api/health` (probes and the container `HEALTHCHECK`) and `/hooks/*`
-(routine webhooks, which carry their own per-routine bearer key). The hub itself still runs with `AUTH_MODE=entra`, so a request
+(routine webhooks, which carry their own per-routine bearer key, and the carrier's phone-call callbacks under `/hooks/telephony/`,
+which are authenticated by the carrier's signature: section 10). The hub itself still runs with `AUTH_MODE=entra`, so a request
 that carries no Easy Auth principal gets a 401 on every authenticated API route even if the platform layer were bypassed.
 
 By default every member of the tenant can sign in. See section 11 to restrict that to named users or groups.
@@ -290,6 +298,22 @@ Set any of these with `azd env set NAME value`, then run `azd provision` (or `az
 | `mailProvider` | `MAIL_PROVIDER` | `local` | `local` or `graph` |
 | `mailDomain` | `MAIL_DOMAIN` | `mail.botdesk.local` | |
 | `graphMailbox` | `GRAPH_MAILBOX` | empty | The mailbox the Graph provider reads and sends as (section 10) |
+| `enableVoiceCalls` | `ENABLE_VOICE_CALLS` | `false` | Turns on outbound phone calls (section 10, `docs/VOICE-CALLS.md`). The Key Vault secret `twilio-auth-token` must already exist. With the flag off nothing voice-related is declared |
+| `twilioAccountSid` | `TWILIO_ACCOUNT_SID` | empty | An identifier, not a credential: `AC` and 32 hex digits (any other value stops the new revision from starting, and the previous revision keeps serving). The auth token is never a parameter |
+| `twilioFromNumber` | `TWILIO_FROM_NUMBER` | empty | The Twilio number calls come from, E.164 (any other format stops the new revision from starting, as above) |
+| `voiceRealtimeEndpoint` | `VOICE_REALTIME_ENDPOINT` | empty | Empty: the hub uses the existing Foundry endpoint. Set it when the deployment is on another account |
+| `voiceRealtimeDeployment` | `VOICE_REALTIME_DEPLOYMENT` | empty | The realtime deployment's name. The template never creates a deployment |
+| `voiceTranscriptionDeployment` | `VOICE_TRANSCRIPTION_DEPLOYMENT` | empty | Without it only the assistant's side of a call is transcribed |
+| `voiceRealtimeAudio` | `VOICE_REALTIME_AUDIO` | `g711_ulaw` | Or `pcm16` for a model without G.711 mu-law |
+| `voiceRealtimeVoice` | `VOICE_REALTIME_VOICE` | empty | Empty: the hub default (`alloy`) |
+| `voiceRealtimeTokenScope` | `VOICE_REALTIME_TOKEN_SCOPE` | empty | Empty: `https://cognitiveservices.azure.com/.default`. Try `https://ai.azure.com/.default` on a 401 |
+| `voiceAllowedCountries` | `VOICE_ALLOWED_COUNTRIES` | `1` | Calling codes, comma-separated. `1` is the United States and Canada. Only 1, 44, 353, 61, 64, 49, 33, 34, 39, 31, 52 and 81 are accepted; any other code stops the new revision from starting |
+| `voiceMaxCallMinutes` | `VOICE_MAX_CALL_MINUTES` | `0` | 1 to 30, or 0 for the hub default (30). A user can only lower it |
+| `voiceMaxCallsPerDay` | `VOICE_MAX_CALLS_PER_DAY` | `0` | 1 to 100, or 0 for the hub default (10), per user and rolling 24 hours |
+| `voiceDailySpendCapUsd` | `VOICE_DAILY_SPEND_CAP_USD` | `0` | Whole USD, 1 to 1000, or 0 for the hub default (5), per user and rolling 24 hours |
+| `voiceMaxHoldSeconds` | `VOICE_MAX_HOLD_SECONDS` | `0` | 30 to 1800, or 0 for the hub default (300). A value outside the range stops the new revision from starting, and the previous revision keeps serving |
+| `voiceFoundryResourceGroup` | `VOICE_FOUNDRY_RESOURCE_GROUP` | empty | Resource group of a second Foundry account that hosts the voice deployments. Empty: the existing account's group |
+| `voiceFoundryAccountName` | `VOICE_FOUNDRY_ACCOUNT_NAME` | empty | When set and different from the existing account, the hub identity gets Cognitive Services OpenAI User on it (section 3, row 14) |
 | `entraClientId` | `ENTRA_CLIENT_ID` | empty | Written by the hook; set it yourself to adopt an existing registration |
 | `authExcludedPaths` | `AUTH_EXCLUDED_PATHS` | `/api/health,/hooks/*` | Comma-separated |
 | `authUnauthenticatedAction` | `AUTH_UNAUTHENTICATED_ACTION` | `RedirectToLoginPage` | Or `Return401`, `Return403`, `AllowAnonymous` |
@@ -350,7 +374,9 @@ These are order-of-magnitude figures for pay-as-you-go in `eastus`; confirm with
 | **Idle baseline** | **about 45 to 55 USD a month** (20 to 30 USD with `ENABLE_PRIVATE_NETWORKING=false`) | The plan's original 20 to 30 USD figure did not include private networking |
 
 Usage-based and zero when unused: model tokens (`gpt-6-luna`), sandbox runtime (stopped sandboxes incur no compute), Playwright
-browser minutes, Windows 365 for Agents (pay-as-you-go).
+browser minutes, Windows 365 for Agents (pay-as-you-go), and phone calls (`ENABLE_VOICE_CALLS=true` adds no standing Azure cost,
+because nothing runs when no call is active; a call costs the carrier and the voice model by the minute, and a Twilio number
+about 1.15 USD a month: `docs/VOICE-CALLS.md` section 8).
 **Not zero when idle: the session pool** (`ENABLE_SESSION_POOL=true`). The service requires at least one ready session and a
 custom-container pool runs on dedicated 16-vCPU compute billed while any session is ready or active, which is hundreds of USD a
 month. That is why it is off by default; the sandbox backend is the primary one.
@@ -383,6 +409,8 @@ Troubleshooting:
 | `az containerapp env delete` sits in `ScheduledForDelete` | Deleting a workload-profiles environment took about 22 minutes here. Wait for it before recreating an environment with the same name |
 | Key Vault name conflict after a teardown | Purge protection keeps the soft-deleted vault for 7 days (section 9) |
 | `az containerapp auth microsoft update` fails | See the manual fallback in section 12 |
+| `azd provision` fails while resolving the `twilio-auth-token` secret (phone calls on) | The secret is not in Key Vault yet, or `id-hub` cannot read it. Store it first (section 10) and check the Key Vault Secrets User assignment (section 3, row 4). Expected failure; the exact message has not been seen |
+| The hub restarted by itself about 30 minutes after a Key Vault secret changed (phone calls on) | Container Apps picks up a new secret version within 30 minutes and restarts the active revisions that reference it, which hangs up live calls. Change the secret when no call is live |
 | `az acr build` shows nothing for many minutes and no run appears in `az acr task list-runs` | It is still packaging and uploading the build context. The Azure CLI's `.dockerignore` matcher does not treat `**/node_modules` as matching a root-level `node_modules` (Docker does), so it uploaded about 90 MB of dependencies instead of 8 MB, and stalled on a slow link. `.dockerignore` now lists `node_modules` explicitly. Check the size of the `build_archive_*.tar.gz` in your temp folder (the file system reports 0 bytes until the CLI closes it) |
 | `az acr build` fails on Windows with `UnicodeEncodeError: 'charmap' codec can't encode characters` | The CLI crashed while streaming the remote build log (a log line has a character outside the console code page and stdout is redirected). **The remote build keeps running and usually succeeds**: check `az acr task list-runs` and `az acr repository show-tags`. The hooks now set `PYTHONIOENCODING=utf-8`; for a manual build run `$env:PYTHONIOENCODING='utf-8'` first |
 | `TasksOperationsNotAllowed` during `azd deploy` | ACR Tasks is blocked for this subscription type. azd then falls back to a local Docker build, which this machine does not have |
@@ -403,7 +431,8 @@ Troubleshooting:
    through private endpoints from the environment's virtual network. The hub's own HTTPS ingress stays public behind Entra sign-in.
    ACR (Basic, no private link) and the shared Foundry account stay on public endpoints and are protected by Entra authentication.
 4. **Do not trust principal headers on excluded paths.** `/api/health` and `/hooks/*` bypass sign-in, so a client can send
-   `X-MS-CLIENT-PRINCIPAL*` headers there. Webhooks must authenticate with their own bearer key.
+   `X-MS-CLIENT-PRINCIPAL*` headers there. Webhooks must authenticate with their own bearer key, or, for the carrier's phone-call
+   callbacks under `/hooks/telephony/`, with its signature.
 5. **Single tenant.** The app registration only accepts accounts from this tenant.
 
 ## 10. Tenant-level setup (documentation only, not provisioned by azd)
@@ -592,6 +621,37 @@ vault the workspace can reach (which this tenant's policy may not allow), or ski
 the hub reveals the secret from its own private vault and types it into the remote browser over TLS, so the value transits to
 the managed browser (`docs/BACKENDS-MICROSOFT.md`, security notes).
 
+### Phone calls (`ENABLE_VOICE_CALLS`)
+
+Outbound phone calls are optional and off by default. `docs/VOICE-CALLS.md` is the guide; this section is what the infrastructure does and what it needs. Twilio, the realtime model deployments and the Key Vault secret are outside what azd provisions.
+
+**What the template does when `ENABLE_VOICE_CALLS=true`.** The hub gets `VOICE_CALLS_ENABLED=true` and the voice settings from the parameters in section 6 (optional values only when they are set), and the container app gets the secret `twilio-auth-token` as a Key Vault reference (`keyVaultUrl: '<vault uri>secrets/twilio-auth-token'`, identity `id-hub`) used for `TWILIO_AUTH_TOKEN`, exactly like `vapid-private-key`. With the flag off nothing voice-related is declared and the environment is identical to before (checked by compiling and evaluating the template both ways). The template never creates a model deployment: a deployment uses quota that other projects in the subscription share, so a person creates it with the subscription owner's approval.
+
+**Before turning it on.**
+
+1. **Twilio**: an upgraded account (a trial account blocks the `<Stream>` verb), a Voice number, and geographic permissions limited to the countries you call.
+2. **A realtime deployment and a transcription deployment.** The shared Foundry account's region (`eastus`) lists no realtime or transcription model (`az cognitiveservices model list -l eastus`, 2026-12-11), so they live on a Foundry resource in a region that does (`eastus2`, `swedencentral`, `westus3` and `francecentral` list `gpt-realtime-2.1`). For an account other than `cog-jsiqy33thzkaa`, set `VOICE_FOUNDRY_ACCOUNT_NAME` (and `VOICE_FOUNDRY_RESOURCE_GROUP` when it is in another group) and `VOICE_REALTIME_ENDPOINT`: the template then gives `id-hub` `Cognitive Services OpenAI User` on it (same subscription only; the deployer needs the right to write role assignments there, as in section 4) and nothing else. Do not also assign the role by hand: the two would conflict. The existing account needs no change, because its role already includes the realtime data action.
+3. **The token in Key Vault first.** The Twilio auth token is never a parameter and never an azd environment value (that is a plain file): do not run `azd env set TWILIO_AUTH_TOKEN`. In this layout the vault's data plane is not reachable from your machine, so write the secret through ARM, as the hooks do. `docs/VOICE-CALLS.md` section 6.5 has the exact commands (a prompt that keeps the token out of shell history, and a read-only check that does not return the value). If the secret is missing when the flag is on, `azd provision` fails while resolving the reference.
+
+```powershell
+azd env set TWILIO_ACCOUNT_SID AC00000000000000000000000000000000     # an identifier, not a credential
+azd env set TWILIO_FROM_NUMBER +15555550100
+azd env set VOICE_REALTIME_DEPLOYMENT gpt-realtime-2.1
+azd env set VOICE_TRANSCRIPTION_DEPLOYMENT gpt-4o-mini-transcribe
+azd env set ENABLE_VOICE_CALLS true
+azd provision --preview        # then azd provision
+```
+
+**One replica.** Live calls are held in memory, and the carrier's webhooks and media stream must reach the replica that holds the call. `modules/hub-app.bicep` uses one named variable (`hubReplicaCount`) for both `minReplicas` and `maxReplicas` and keeps single revision mode. Single revision mode still starts the new revision before it stops the old one ([Learn](https://learn.microsoft.com/azure/container-apps/revisions)), so a deployment briefly runs two replicas: the old one gets `SIGTERM` and 30 seconds, and the hub hangs up every live call on shutdown; the new replica's start-up closes any call record the old process left open (it asks the carrier to hang up and marks the record failed). **Do not run `azd deploy` or `azd provision` during a call.** A new version of the Key Vault secret restarts the hub within about 30 minutes too ([Learn](https://learn.microsoft.com/azure/container-apps/manage-secrets#reference-secret-from-key-vault)).
+
+**Ingress and WebSockets.** The carrier calls the hub from the internet, so ingress stays `external`, and the transport stays `auto`. Both are pinned in `modules/hub-app.bicep` with `@allowed`, and `main.bicep` passes them as literals, so editing either makes `az bicep build` fail (CI runs it). `http2` is not allowed: Learn describes it as HTTP/2 end to end for gRPC and does not say that WebSocket upgrades work over it. This guards what the template controls. **It does not prove that Container Apps keeps a WebSocket open for a whole call.** Learn lists WebSocket support for HTTP ingress and a 240-second request timeout, and does not say whether the timeout applies to an upgraded WebSocket ([ingress overview](https://learn.microsoft.com/azure/container-apps/ingress-overview)). The hub sends a WebSocket ping every 20 seconds, and `scripts/live-voice-check.mjs` holds a signed WebSocket open through the real ingress for minutes: run it against the deployed hub before the first long call (`docs/VOICE-CALLS.md` section 6.8). This has not been run yet.
+
+**Authentication paths.** `AUTH_EXCLUDED_PATHS` already defaults to `/api/health,/hooks/*`, which covers `/hooks/telephony/status/:callId`, `/hooks/telephony/amd/:callId`, `/hooks/telephony/stream/:callId` (a WebSocket) and `/hooks/telephony/selftest` (a WebSocket). They are outside Entra sign-in on purpose, and `src/hub/src/auth.ts` never trusts `X-MS-CLIENT-PRINCIPAL*` there. Each is authenticated by the carrier's signature (and the stream by a per-call token). `PUBLIC_BASE_URL`, set from the app's FQDN, must stay the externally visible `https://` origin: Twilio signs the exact URL it calls and the hub checks signatures against `PUBLIC_BASE_URL`, so a custom domain or a proxy that changes the origin breaks every check.
+
+**Cost of keeping it enabled.** Nothing runs when no call is active, so there is no standing Azure cost. A call costs the carrier and the model by the minute, and a Twilio number about 1.15 USD a month (`docs/VOICE-CALLS.md` section 8).
+
+**Undo.** `azd env set ENABLE_VOICE_CALLS false`, then `azd provision` when no call is live: the secret reference and the voice settings leave the app. The Key Vault secret stays: ARM can create, update, read and list secrets but not delete them (REST API 2024-11-01), so rotate the Twilio token and delete the secret from a machine that reaches the vault's data plane, or let `azd down` remove the vault. Release the Twilio number (it bills monthly), delete the voice deployments if nothing else uses them, and remove by hand a role assignment the template added on a second Foundry account (a template deployment does not remove what it no longer declares).
+
 ## 11. Hardening options
 
 | Option | How |
@@ -623,6 +683,7 @@ the managed browser (`docs/BACKENDS-MICROSOFT.md`, security notes).
 | Check | Result |
 |---|---|
 | `az bicep build` and `az bicep lint` (Bicep 0.47.16) and Bicep 0.49.2 | Clean |
+| Phone-call changes (`ENABLE_VOICE_CALLS`): `az bicep build` and `az bicep lint` (Bicep 0.47.16), and the template evaluated offline with `bicep snapshot`, flag off and flag on, compared with the original template at `HEAD` | Clean. With the flag off the evaluated resources equal the original's, except that an empty array is concatenated to the hub app's environment list (the list itself is unchanged): same secrets, ingress, scale, revision mode and role assignments. With it on, the result adds the `twilio-auth-token` secret reference, the voice environment variables and, when a second Foundry account is named, its role assignment. No `az deployment` command, `what-if` or `azd provision --preview` was run for these changes |
 | `az deployment sub validate` | Passed |
 | `az deployment sub what-if` against the subscription | Succeeded: 34 resources to create with Playwright off, 37 with it on; **0 deletes, 0 modifications, 0 unsupported** (before private networking was added) |
 | `azd provision --preview -e botdesk-dev` | Succeeded (also with private networking) |
@@ -640,6 +701,7 @@ Each of these needs a human sign-in or a billable backend run. Treat them as the
 3. **Sandbox state volume.** The hub does not mount the `computer-state` Blob container (no `workspaceVolume` is passed), so sandboxes keep their state on their own disk, which suspend, resume and snapshots preserve. With Storage public access disabled, a platform-made Blob mount is expected not to work at all (the platform is not on the private network); not tested.
 4. **Playwright Workspaces.** The hub's Playwright Workspace Contributor assignment is inferred for Entra access to the hosted browsers, and the workspace API version is a preview. No browser session was started.
 5. **Windows 365 for Agents** on the gateway route works live from a workstation (a temporary blueprint secret stood in for the managed identity), but the hub has never used it: the managed identity as the blueprint's credential, more than one computer at once and the take-over viewer are untested (`docs/BACKENDS-MICROSOFT.md`). **The Graph mailbox** needs tenant enablement (section 10).
+6. **Phone calls** (section 10, `docs/VOICE-CALLS.md`): built and tested against fakes only. Nothing has run against real Twilio, a real Realtime deployment (none exists on the Foundry account, whose region lists no realtime model), MAI Realtime 1 or a real phone, and no WebSocket has been held open through the real ingress past 240 seconds.
 
 Resolved by the first deployment (no longer open): a real Docker build of both images in ACR Tasks, the postprovision hook against live Entra and Key Vault (including `az containerapp auth microsoft update` on an app with no authentication config), the `/hooks/*` wildcard in the excluded paths, a live Responses API call with the hub identity, and the lockfile on the public registry.
 
@@ -675,6 +737,7 @@ az ad app delete --id $entra     # needs a fresh Graph sign-in if the CLI report
   is slow. Delete the hub app first, then the environment, and wait for it before re-creating one with the same name.
 - The Foundry account itself is never touched; only the role assignment is removed.
 - Remove the Windows 365 pool and the Exchange scoping (section 10) separately if you created them.
+- If phone calls were on: release the Twilio number (it bills monthly) and rotate its auth token, delete the voice deployments if nothing else uses them, and remove by hand the role assignment the template added on a second Foundry account (like the first, it survives as "Identity not found").
 
 ## 14. Deviations from `.azure/deployment-plan.md`
 
@@ -696,3 +759,4 @@ For the plan owner to record:
 14. **`COSMOS_LOCATION` (default: the primary region).** Cosmos DB was not available to this subscription in East US, so the account is in East US 2 and reached through a cross-region private endpoint.
 15. **The hooks call Microsoft Graph and ARM over REST** instead of `az ad` and the Key Vault data plane: the Azure CLI's Graph token was challenged by Continuous Access Evaluation, and the data plane is unreachable from outside the network. The bash twin therefore now needs `curl` and Node.js 22+ for the Entra step; the PowerShell hook needs nothing new. Both hooks also force UTF-8 for the Azure CLI, because a `UnicodeEncodeError` crashed `az acr build` log streaming on Windows.
 16. **`.dockerignore` lists `node_modules` explicitly.** Docker treats `**/node_modules` as matching the root too, but `az acr build` does not: it uploaded about 90 MB of dependencies instead of 8 MB and stalled on a slow link.
+17. **Phone calls were added after the plan** (`ENABLE_VOICE_CALLS`, default false): optional parameters, the `twilio-auth-token` Key Vault secret reference, pinned `ingressExternal`, `ingressTransport` and `hubReplicaCount` in `modules/hub-app.bicep`, and an optional role assignment on a second Foundry account (`VOICE_FOUNDRY_ACCOUNT_NAME`). The second account exists because a realtime model has to be deployed in a region that offers it and the shared account's region (`eastus`) lists none. With the flag off the deployed environment is unchanged.

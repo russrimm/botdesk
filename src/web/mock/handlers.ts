@@ -11,6 +11,8 @@ import type {
   Message,
   MessagePart,
   Paged,
+  PhoneConfig,
+  PhoneSettings,
   ReqOf,
   ResOf,
   Routine,
@@ -21,7 +23,8 @@ import type {
   VaultItemMeta,
   VaultItemPatch,
 } from '@botdesk/shared';
-import { BotdeskError, LIMITS } from '@botdesk/shared';
+import { BotdeskError, LIMITS, normalizePhoneNumber } from '@botdesk/shared';
+import { DEMO_NUMBER, DENTIST, phoneConfig } from './calls';
 import type { Scenarios } from './scenarios';
 import type { ScreenHub } from './screens';
 import { fromNow, type MockHub } from './state';
@@ -82,6 +85,26 @@ function assertUsable(backend: BackendKind): void {
     const why = status.missing ? `is not configured: set ${status.missing.join(', ')}.` : `cannot run here. ${status.reason ?? ''}`.trim();
     throw new BotdeskError('computer_unavailable', `The ${backend} backend ${why}`, 503);
   }
+}
+
+/** Like the hub: settings it cannot honor are refused before they are saved. */
+function assertPhoneSettings(next: PhoneSettings, config: PhoneConfig): void {
+  const { limits } = config;
+  if (next.enabled && !config.available) throw new BotdeskError('conflict', 'Phone calls are not available on this hub, so they cannot be turned on.', 409);
+  const unknown = next.allowedCountries.filter((code) => !config.allowedCountries.some((c) => c.code === code));
+  if (unknown.length > 0) throw bad(`This hub does not allow calls to ${unknown.map((code) => `+${code}`).join(', ')}.`);
+  if (next.allowedCountries.length === 0) throw bad('Allow at least one country.');
+  if (!Number.isInteger(next.maxMinutesPerCall) || next.maxMinutesPerCall < 1 || next.maxMinutesPerCall > limits.maxMinutesPerCall) {
+    throw bad(`Calls can last 1 to ${limits.maxMinutesPerCall} minutes on this hub.`);
+  }
+  if (!Number.isInteger(next.maxCallsPerDay) || next.maxCallsPerDay < 1 || next.maxCallsPerDay > limits.maxCallsPerDay) {
+    throw bad(`Calls per day can be 1 to ${limits.maxCallsPerDay} on this hub.`);
+  }
+  if (!(next.dailySpendCapUsd > 0) || next.dailySpendCapUsd > limits.dailySpendCapUsd) {
+    throw bad(`The daily spend cap can be at most $${limits.dailySpendCapUsd.toFixed(2)} on this hub.`);
+  }
+  if (next.backgroundNumbers.some((n) => normalizePhoneNumber(n) !== n)) throw bad('Background numbers must be valid numbers in the international format.');
+  if (next.backgroundNumbers.length > LIMITS.phone.maxBackgroundNumbers) throw limit(`You can list up to ${LIMITS.phone.maxBackgroundNumbers} numbers.`);
 }
 
 function parseCsv(csv: string): string[][] {
@@ -184,8 +207,11 @@ export function createHandlers(hub: MockHub, scenarios: Scenarios, screens: Scre
     'GET /api/me': () => ({ user: hub.user, settings: hub.settings, mail: hub.mail }),
     'PATCH /api/settings': ({ body }) => {
       if (body.defaultBackend && body.defaultBackend !== hub.settings.defaultBackend) assertUsable(body.defaultBackend);
+      if (body.phone) assertPhoneSettings(body.phone, phoneConfig(hub));
+      const callsWereOn = hub.settings.phone.enabled;
       hub.settings = { ...hub.settings, ...body };
       hub.record('settings.updated', { keys: Object.keys(body) });
+      if (callsWereOn && !hub.settings.phone.enabled) scenarios.calls.turnOff();
       return { settings: hub.settings };
     },
 
@@ -863,6 +889,27 @@ export function createHandlers(hub: MockHub, scenarios: Scenarios, screens: Scre
     'POST /api/push/subscribe': ({ body }) => {
       if (!body.endpoint || !body.keys?.p256dh || !body.keys?.auth) throw bad('That push subscription is incomplete.');
       return { ok: true };
+    },
+
+    // -- phone calls ------------------------------------------------------------------
+    'GET /api/phone/config': () => phoneConfig(hub),
+    'GET /api/calls': ({ query }) => ({
+      calls: Array.from(hub.calls.values())
+        .filter((c) => !query['botId'] || c.botId === query['botId'])
+        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+        .slice(0, Math.min(200, Number(query['limit']) || 50)),
+    }),
+    'GET /api/calls/:callId': ({ params }) => {
+      const call = need(hub.calls.get(p(params, 'callId')), 'Call');
+      return { call, transcript: hub.callTranscripts.get(call.id) ?? [] };
+    },
+    'POST /api/calls/:callId/hangup': ({ params }) => ({ call: scenarios.calls.hangUp(p(params, 'callId')) }),
+    'POST /api/calls/:callId/answer': ({ params, body }) => ({ call: scenarios.calls.answer(p(params, 'callId'), body?.questionId ?? '', body?.answer ?? '') }),
+    'POST /api/dev/phone/demo': ({ body }) => {
+      const botId = body?.botId ?? Array.from(hub.bots.values()).find((b) => b.isPrimary)?.id ?? 'bot_scout';
+      need(hub.bots.get(botId), 'Bot');
+      scenarios.calls.place({ ...DENTIST, number: DEMO_NUMBER, botId, demo: true });
+      return { ok: true, botId };
     },
 
     // -- audit ------------------------------------------------------------------------

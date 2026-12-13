@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Approval, Message, RoutineRun, ServerEvent } from '@botdesk/shared';
 import { LIMITS } from '@botdesk/shared';
-import { approval, form, group, ledger, message, notification, routine, scout, screen, takeover, text, user } from '../../test/fixtures';
+import { approval, callLine, form, group, ledger, message, notification, phoneCall, routine, scout, screen, takeover, text, user } from '../../test/fixtures';
 import { byId, stateWith } from '../../test/state';
 import {
   addMail,
@@ -12,6 +12,7 @@ import {
   markRead,
   mergePage,
   resolvePending,
+  setFetchedCall,
   upsertMessage,
 } from './reducers';
 import { botKey, groupKey, type AppState } from './state';
@@ -194,5 +195,54 @@ describe('entity events', () => {
     expect(state).toEqual(base());
     state = applyServerEvent(state, { type: 'notification.created', notification: notification() });
     expect(state.notifications['ntf_1']?.read).toBe(false);
+  });
+});
+
+describe('phone call events', () => {
+  const asking = phoneCall({ question: { id: 'qst_1', text: 'Take the 4:30 slot?', askedAt: '2026-12-05T18:00:00.000Z', expiresAt: '2026-12-05T18:01:30.000Z', status: 'pending' } });
+  const line = (seq: number, said: string): ServerEvent => ({ type: 'call.transcript', callId: 'call_1', entry: callLine(seq, 'other', said) });
+
+  it('stores every call snapshot and announces a question that needs the owner only once', () => {
+    let state = applyServerEvent(base(), { type: 'call.updated', call: phoneCall() });
+    expect(state.calls['call_1']?.state).toBe('connected');
+    expect(state.ui.announcements).toHaveLength(0);
+    state = applyServerEvent(state, { type: 'call.updated', call: asking });
+    expect(state.ui.announcements.at(-1)).toEqual({ id: 1, politeness: 'assertive', text: 'Scout needs an answer to carry on with the phone call.' });
+    state = applyServerEvent(state, { type: 'call.updated', call: { ...asking, estimatedCostUsd: 0.2 } });
+    expect(state.calls['call_1']?.estimatedCostUsd).toBe(0.2);
+    expect(state.ui.announcements).toHaveLength(1);
+  });
+
+  it('appends transcript lines in order and ignores a line whose seq was already applied', () => {
+    let state = applyServerEvent(base(), line(2, 'second'));
+    state = applyServerEvent(state, line(1, 'first'));
+    expect(state.callTranscripts['call_1']?.map((l) => l.text)).toEqual(['first', 'second']);
+    const before = state;
+    expect(applyServerEvent(state, line(2, 'second, again'))).toBe(before);
+  });
+
+  it('keeps only the newest lines of a very long call', () => {
+    let state = base();
+    for (let seq = 1; seq <= LIMITS.phone.maxTranscriptEntries + 5; seq++) state = applyServerEvent(state, line(seq, `line ${seq}`));
+    const lines = state.callTranscripts['call_1'] ?? [];
+    expect(lines).toHaveLength(LIMITS.phone.maxTranscriptEntries);
+    expect(lines[0]?.seq).toBe(6);
+  });
+
+  it('announces a message that only carries a phone call', () => {
+    const state = applyServerEvent(base(), created(message('m1', [{ type: 'call', callId: 'call_1' }])));
+    expect(state.ui.announcements.at(-1)?.text).toBe('Scout: Placed a phone call.');
+  });
+
+  it('merges a fetched call without taking an ended call back to live or reopening a closed question', () => {
+    const ended = phoneCall({ state: 'ended', endReason: 'completed' });
+    let state = applyServerEvent(applyServerEvent(base(), line(3, 'third')), { type: 'call.updated', call: ended });
+    state = setFetchedCall(state, phoneCall({ state: 'connected' }), [callLine(1, 'assistant', 'first'), callLine(3, 'other', 'third')]);
+    expect(state.calls['call_1']?.state).toBe('ended');
+    expect(state.callTranscripts['call_1']?.map((l) => l.seq)).toEqual([1, 3]);
+
+    const answered = phoneCall({ question: { ...(asking.question as NonNullable<typeof asking.question>), status: 'answered' } });
+    state = setFetchedCall(applyServerEvent(base(), { type: 'call.updated', call: answered }), asking, []);
+    expect(state.calls['call_1']?.question?.status).toBe('answered');
   });
 });

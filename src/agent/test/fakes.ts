@@ -5,6 +5,7 @@ import type {
   MailMessage,
   MemoryEntry,
   MessagePart,
+  PhoneCallState,
   Routine,
   RoutineInput,
   Rule,
@@ -14,7 +15,7 @@ import type {
   UserSettings,
   VaultItemMeta,
 } from '@botdesk/shared';
-import { BotdeskError, Secret, newId } from '@botdesk/shared';
+import { BotdeskError, LIMITS, Secret, defaultPhoneSettings, estimateCallCostUsd, newId, normalizePhoneNumber } from '@botdesk/shared';
 import type {
   AcquireScreenOptions,
   AgentPorts,
@@ -29,6 +30,8 @@ import type {
   GroupPeer,
   MailSearchQuery,
   OutgoingMail,
+  PhoneCallBrief,
+  PhoneCallPlan,
   RunContext,
   RunLogger,
   RunTrigger,
@@ -376,6 +379,7 @@ export const defaultSettings = (over: Partial<UserSettings> = {}): UserSettings 
   defaultBackend: 'mock',
   networkPolicy: { mode: 'allow-all', hosts: [], blockPrivateRanges: true },
   facts: { name: 'Alex' },
+  phone: defaultPhoneSettings(),
   ...over,
 });
 
@@ -535,6 +539,42 @@ export const inboundMail = (over: Partial<MailMessage> = {}): MailMessage => ({
   ...over,
 });
 
+// --- phone calls ----------------------------------------------------------------------
+export class FakePhone {
+  readonly planned: PhoneCallBrief[] = [];
+  readonly placed: { plan: PhoneCallPlan; approvalId: string | undefined }[] = [];
+  /** Whether the owner already allowed calls to the number from background work. */
+  standingAllowed = false;
+  /** The next `plan` or `place` fails like the hub refusing it. */
+  refuse: { plan?: BotdeskError; place?: BotdeskError } = {};
+
+  plan(_ctx: RunContext, brief: PhoneCallBrief): Promise<PhoneCallPlan> {
+    this.planned.push(structuredClone(brief));
+    if (this.refuse.plan) return Promise.reject(this.refuse.plan);
+    const number = normalizePhoneNumber(brief.number);
+    if (!number) return Promise.reject(new BotdeskError('policy_denied', 'That is not a valid phone number.', 422));
+    const maxMinutes = Math.min(brief.maxMinutes ?? LIMITS.phone.defaultMaxMinutes, LIMITS.phone.defaultMaxMinutes);
+    return Promise.resolve({
+      number,
+      purpose: brief.purpose,
+      ...(brief.askFor ? { askFor: brief.askFor } : {}),
+      facts: brief.facts,
+      authorized: brief.authorized,
+      maxMinutes,
+      estimatedMaxCostUsd: estimateCallCostUsd(maxMinutes * 60, LIMITS.phone.rates),
+      disclosure: 'Hello, this is an AI assistant calling on behalf of Alex. This call is being transcribed.',
+      standingAllowed: this.standingAllowed,
+      fingerprint: `fingerprint_${this.planned.length}`,
+    });
+  }
+
+  place(_ctx: RunContext, plan: PhoneCallPlan, evidence: { approvalId?: string }): Promise<{ callId: string; state: PhoneCallState }> {
+    this.placed.push({ plan: structuredClone(plan), approvalId: evidence.approvalId });
+    if (this.refuse.place) return Promise.reject(this.refuse.place);
+    return Promise.resolve({ callId: `call_${this.placed.length}`, state: 'dialing' });
+  }
+}
+
 // --- connectors, messaging, artifacts, web ----------------------------------------
 export class FakeConnectors {
   tools: ConnectorToolSpec[] = [];
@@ -643,6 +683,7 @@ export interface World {
   messaging: FakeMessaging;
   artifacts: FakeArtifacts;
   web: FakeWeb;
+  phone: FakePhone;
   ports: AgentPorts;
 }
 
@@ -652,6 +693,8 @@ export interface WorldOptions {
   settings?: Partial<UserSettings>;
   /** Leave out optional ports to test that their tools disappear. */
   without?: ('web' | 'mail' | 'connectors' | 'routines')[];
+  /** Give the Bot the phone port (and turn phone calls on for the user, unless `settings` says otherwise). */
+  phone?: boolean;
 }
 
 export function createWorld(options: WorldOptions = {}): World {
@@ -662,7 +705,10 @@ export function createWorld(options: WorldOptions = {}): World {
   const takeover = new FakeTakeover(computer);
   const approval = new FakeApproval();
   const rules: Rule[] = [];
-  const settings = defaultSettings(options.settings);
+  const settings = defaultSettings({
+    ...(options.phone ? { phone: { ...defaultPhoneSettings(), enabled: true } } : {}),
+    ...options.settings,
+  });
   const memory = new FakeMemory();
   const skills = new FakeSkills();
   const routines = new FakeRoutines();
@@ -671,6 +717,7 @@ export function createWorld(options: WorldOptions = {}): World {
   const messaging = new FakeMessaging();
   const artifacts = new FakeArtifacts();
   const web = new FakeWeb();
+  const phone = new FakePhone();
   const without = new Set(options.without ?? []);
   const ports: AgentPorts = {
     computer: computerPort,
@@ -688,6 +735,7 @@ export function createWorld(options: WorldOptions = {}): World {
     ...(without.has('mail') ? {} : { mail }),
     ...(without.has('connectors') ? {} : { connectors }),
     ...(without.has('routines') ? {} : { routines }),
+    ...(options.phone ? { phone } : {}),
   };
   return {
     computer,
@@ -706,6 +754,7 @@ export function createWorld(options: WorldOptions = {}): World {
     messaging,
     artifacts,
     web,
+    phone,
     ports,
   };
 }

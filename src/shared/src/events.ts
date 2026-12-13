@@ -17,6 +17,8 @@ import type {
   Draft,
   MailMessage,
   Message,
+  PhoneCall,
+  PhoneTranscriptEntry,
   Recording,
   Routine,
   RoutineRun,
@@ -49,6 +51,8 @@ export type ServerEvent =
   | { type: 'connector.deleted'; connectorId: Id }
   | { type: 'mail.received'; message: MailMessage }
   | { type: 'recording.updated'; recording: Recording }
+  | { type: 'call.updated'; call: PhoneCall }
+  | { type: 'call.transcript'; callId: Id; entry: PhoneTranscriptEntry }
   | { type: 'vault.changed' }
   | { type: 'rules.changed' }
   | { type: 'memory.changed'; botId?: Id };

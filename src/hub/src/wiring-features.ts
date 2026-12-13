@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { createTokenProvider, type TokenProvider } from '@botdesk/agent';
 import { BotdeskError } from '@botdesk/shared';
 import type { HubContext } from './context';
 import { ConnectorServiceImpl } from './connectors/service';
@@ -15,6 +16,7 @@ import { createConnectorsPort } from './ports/features/connectors-port';
 import { optionalService } from './ports/features/core-services';
 import { featureEnv, type FeatureEnv } from './ports/features/env';
 import { createMailPort } from './ports/features/mail-port';
+import { createPhonePort } from './ports/features/phone-port';
 import { createRoutinesPort } from './ports/features/routines-port';
 import { errorMessage, systemNow } from './ports/features/util';
 import { PushServiceImpl } from './push';
@@ -27,6 +29,9 @@ import { InitiativeJob, InitiativeService } from './suggestions/initiative';
 import { INITIATIVE_SERVICE_KEY } from './suggestions/routes';
 import { SUGGESTION_SERVICE_KEY, SuggestionServiceImpl } from './suggestions/service';
 import { RECORDING_SERVICE_KEY, RecordingServiceImpl } from './teach/service';
+import { TwilioProvider } from './telephony/providers/twilio';
+import { createRealtimeClient } from './telephony/realtime-client';
+import { TelephonyService, missingVoiceSettings, type VoiceBackends } from './telephony/service';
 import { initTelemetry, shutdownTelemetry } from './telemetry';
 
 /** Extra service keys of this module (the core keys live in `services/types.ts`). */
@@ -102,16 +107,58 @@ function createMailProvider(ctx: HubContext, env: FeatureEnv): MailProvider {
 }
 
 /**
- * Registers feature services (routines, connectors, mail, push, suggestions, teach, telemetry) on `ctx.services`.
- * OWNED BY hub-features (H2). Runs after `registerCoreServices`; core services are looked up lazily at call time, so the
- * order of registration never matters.
+ * The real carrier and voice model, when calls are turned on and fully configured. Otherwise undefined: the hub keeps
+ * running, `GET /api/phone/config` says what is missing, and the agent is not offered the tool.
+ */
+function createVoiceBackends(ctx: HubContext): VoiceBackends | undefined {
+  const voice = ctx.config.voice;
+  if (!voice.enabled) return undefined;
+  const missing = missingVoiceSettings(ctx.config);
+  if (missing.length > 0) {
+    ctx.log.warn({ missing }, 'VOICE_CALLS_ENABLED is set but phone calls are not configured; they stay off until these are set');
+    return undefined;
+  }
+  const { accountSid, authToken, fromNumber, apiBase } = voice.twilio;
+  const { endpoint, deployment } = voice.realtime;
+  if (!accountSid || !authToken || !fromNumber || !endpoint || !deployment) return undefined;
+  const provider = new TwilioProvider({ accountSid, authToken, fromNumber, apiBase, publicBaseUrl: () => ctx.config.publicBaseUrl });
+  let token: TokenProvider | undefined;
+  return {
+    kind: 'real',
+    provider,
+    publicBaseUrl: () => ctx.config.publicBaseUrl,
+    fromNumber,
+    realtime: (handlers, config) =>
+      createRealtimeClient({
+        endpoint,
+        deployment,
+        tokenProvider: async () => {
+          if (!token) {
+            const { DefaultAzureCredential } = await import('@azure/identity');
+            token = createTokenProvider(new DefaultAzureCredential(), voice.realtime.tokenScope);
+          }
+          return token();
+        },
+        carrierFormat: provider.audioFormat,
+        modelAudio: voice.realtime.audio,
+        config,
+        handlers,
+      }),
+  };
+}
+
+/**
+ * Registers feature services (routines, connectors, mail, phone calls, push, suggestions, teach, telemetry) on
+ * `ctx.services`. OWNED BY hub-features (H2). Runs after `registerCoreServices`; core services are looked up lazily at call
+ * time, so the order of registration never matters.
  *
- * Registered under `SERVICE_KEYS`: `push`, `mail`, `connectors`, `routines`, `inputTap`; under `PORT_KEYS`: the agent ports
- * `port:mail`, `port:routines`, `port:connectors`; under `FEATURE_KEYS`: `suggestions`, `initiative`, `recordings`,
- * `routineScheduler`, `initiativeJob`.
+ * Registered under `SERVICE_KEYS`: `push`, `mail`, `connectors`, `routines`, `inputTap`, `phone`; under `PORT_KEYS`: the
+ * agent ports `port:mail`, `port:routines`, `port:connectors`, `port:phone`; under `FEATURE_KEYS`: `suggestions`,
+ * `initiative`, `recordings`, `routineScheduler`, `initiativeJob`.
  *
  * Timers, ports and exporters (routine scheduler, initiative job, mail provider, telemetry) start only when `background`
- * is true; by default that is "not in test mode". Everything stops in `ctx.onClose`.
+ * is true; by default that is "not in test mode". Everything stops in `ctx.onClose`; live phone calls are hung up even
+ * earlier, in `ctx.onDrain`, while their media streams are still open.
  */
 export async function registerFeatureServices(
   ctx: HubContext,
@@ -205,6 +252,22 @@ export async function registerFeatureServices(
     createConnectorsPort(() => connectors),
   );
 
+  // Phone calls: the service always exists (its routes answer 404 until a carrier is installed); the agent's port is
+  // offered only while the hub can really place calls.
+  const phone = new TelephonyService(ctx);
+  registerService(ctx, SERVICE_KEYS.phone, phone);
+  registerService(
+    ctx,
+    PORT_KEYS.phone,
+    createPhonePort(() => phone),
+  );
+  const voiceBackends = createVoiceBackends(ctx);
+  if (voiceBackends) phone.setBackends('real', voiceBackends);
+  // Live calls are hung up first, while their media streams are still open (see `HubContext.onDrain`); the close hook covers
+  // a hub that never started a server.
+  ctx.onDrain.push(() => phone.shutdown());
+  ctx.onClose.push(() => phone.shutdown());
+
   // A deleted bot takes its routines, suggestions and open recording with it.
   const bots = optionalService<BotService>(ctx, SERVICE_KEYS.bots);
   if (bots) {
@@ -212,6 +275,7 @@ export async function registerFeatureServices(
       await routines.removeForBot(bot.id);
       await suggestions.removeForBot(bot.id);
       await recordings.removeForBot(bot.id);
+      await phone.removeForBot(bot.userId, bot.id);
     });
     ctx.onClose.push(() => unsubscribe());
   }
@@ -225,5 +289,8 @@ export async function registerFeatureServices(
       .catch((err: unknown) =>
         ctx.log.warn({ err: errorMessage(err) }, 'the mail provider could not be started'),
       );
+    void phone
+      .recoverOrphans()
+      .catch((err: unknown) => ctx.log.warn({ err: errorMessage(err) }, 'could not close calls left open by a previous process'));
   }
 }

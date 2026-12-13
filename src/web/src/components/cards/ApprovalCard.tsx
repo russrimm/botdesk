@@ -8,6 +8,7 @@ import { useActions, useSelector } from '../../store/context';
 import { Button, Chip } from '../../ui/controls';
 import { Icon } from '../../ui/Icon';
 import { CardShell, CardSkeleton } from './CardShell';
+import { PhoneBrief } from './PhoneBrief';
 import type { ApprovalDecision } from '@botdesk/shared';
 
 const DECISION_COPY: Record<ApprovalDecision, string> = {
@@ -16,7 +17,7 @@ const DECISION_COPY: Record<ApprovalDecision, string> = {
   deny: 'You denied this',
 };
 
-/** Approval request: Allow once / Always allow (when offered) / Deny. */
+/** Approval request: Allow once / Always allow (when offered) / Deny. A phone call shows its whole brief and is never "always". */
 export function ApprovalCard({ approvalId, compact }: { approvalId: string; compact?: boolean }) {
   const approval = useSelector((s) => s.approvals[approvalId]);
   const botName = useSelector((s) => (approval ? s.bots[approval.botId]?.name : undefined));
@@ -31,6 +32,7 @@ export function ApprovalCard({ approvalId, compact }: { approvalId: string; comp
 
   if (!approval) return <CardSkeleton label="approval" />;
 
+  const phone = approval.action.tool === 'phone_call';
   const pending = approval.status === 'pending';
   const expiredByClock = pending && approval.expiresAt !== undefined && Date.parse(approval.expiresAt) <= now;
   const expired = approval.status === 'expired' || expiredByClock;
@@ -64,16 +66,19 @@ export function ApprovalCard({ approvalId, compact }: { approvalId: string; comp
   return (
     <CardShell
       tone={pending && !expired ? 'human' : approval.status === 'allowed' ? 'ok' : approval.status === 'denied' ? 'danger' : 'muted'}
-      icon="shield"
-      kicker={approval.kind === 'safety_check' ? 'Safety check' : 'Approval'}
+      icon={phone ? 'phone' : 'shield'}
+      kicker={phone ? 'Phone call' : approval.kind === 'safety_check' ? 'Safety check' : 'Approval'}
       title={approval.action.summary}
       status={status}
       label={`Approval request: ${approval.action.summary}`}
       compact={compact}
+      className={phone ? 'xcard--phone' : undefined}
     >
       <div className="xcard__stack">
-        {botName ? <p className="xcard__meta">{botName} wants to do this.</p> : null}
-        {approval.action.target ? (
+        {botName ? <p className="xcard__meta">{botName} wants to {phone ? 'place this call' : 'do this'}.</p> : null}
+        {phone ? (
+          <PhoneBrief args={approval.action.args} />
+        ) : approval.action.target ? (
           <p className="xcard__target">
             <Icon name="globe" size={14} />
             <span className="truncate" title={approval.action.target}>
@@ -106,7 +111,7 @@ export function ApprovalCard({ approvalId, compact }: { approvalId: string; comp
             <Button variant="primary" size="sm" icon="check" busy={busy === 'allow_once'} disabled={busy !== null} onClick={() => void decide('allow_once')}>
               Allow once
             </Button>
-            {approval.offerAlways ? (
+            {approval.offerAlways && !phone ? (
               <Button size="sm" busy={busy === 'always_allow'} disabled={busy !== null} onClick={() => void decide('always_allow')}>
                 Always allow
               </Button>

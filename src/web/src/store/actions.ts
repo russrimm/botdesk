@@ -8,6 +8,7 @@ import type {
   Message,
   MessagePart,
   NetworkPolicy,
+  PhoneConfig,
   Recording,
   RoutineInput,
   SendMessageRequest,
@@ -16,6 +17,7 @@ import type {
 } from '@botdesk/shared';
 import { ApiError, friendlyError, type ApiFn } from '../api/client';
 import { localId } from '../lib/cx';
+import { isCallLive } from '../lib/phone';
 import {
   addPending,
   discardPending,
@@ -27,8 +29,10 @@ import {
   removeGroup,
   removeRoutine,
   resolvePending,
+  setCallSnapshot,
   setComputer,
   setConversation,
+  setFetchedCall,
   setGroups,
   upsertApproval,
   upsertBot,
@@ -154,10 +158,15 @@ export function createActions({ store, api }: ActionDeps) {
     await loadAllConversations();
   }
 
-  /** After a socket reconnect: refresh lists and the newest page of every loaded conversation. */
+  /** After a socket reconnect: refresh lists, the newest page of every loaded conversation and the calls still going. */
   async function resync(): Promise<void> {
     await loadLists();
     await loadAllConversations();
+    await Promise.all(
+      Object.values(get().calls)
+        .filter(isCallLive)
+        .map((call) => settle(loadCall(call.id), undefined)),
+    );
   }
 
   /** Learn which conversation belongs to a Bot whose first messages arrived by event. */
@@ -511,6 +520,36 @@ export function createActions({ store, api }: ActionDeps) {
     update((s) => upsertConnector(s, connector));
   }
 
+  // -- phone calls --------------------------------------------------------------
+
+  /** The call and the transcript so far (a call card that finds neither in the store asks for both). */
+  async function loadCall(callId: Id): Promise<void> {
+    const { call, transcript } = await api('GET /api/calls/:callId', { params: { callId } });
+    update((s) => setFetchedCall(s, call, transcript));
+  }
+
+  async function hangUpCall(callId: Id): Promise<void> {
+    const { call } = await api('POST /api/calls/:callId/hangup', { params: { callId } });
+    update((s) => setCallSnapshot(s, call));
+  }
+
+  async function answerCall(callId: Id, questionId: Id, answer: string): Promise<void> {
+    const { call } = await api('POST /api/calls/:callId/answer', { params: { callId }, body: { questionId, answer } });
+    update((s) => setCallSnapshot(s, call));
+  }
+
+  async function loadPhoneConfig(): Promise<PhoneConfig> {
+    const phoneConfig = await api('GET /api/phone/config');
+    update((s) => ({ ...s, phoneConfig }));
+    return phoneConfig;
+  }
+
+  /** Dev only: plays a scripted call on the Bot (the hub picks one when none is named). Resolves to the Bot that got it. */
+  async function startDemoCall(botId?: Id): Promise<Id> {
+    const started = await api('POST /api/dev/phone/demo', { body: botId ? { botId } : {} });
+    return started.botId;
+  }
+
   // -- notifications ----------------------------------------------------------
 
   async function markNotificationRead(notificationId: Id): Promise<void> {
@@ -609,6 +648,11 @@ export function createActions({ store, api }: ActionDeps) {
     removeConnector,
     addConnectorAccount,
     refreshConnector,
+    loadCall,
+    hangUpCall,
+    answerCall,
+    loadPhoneConfig,
+    startDemoCall,
     markNotificationRead,
     markAllNotificationsRead,
     setUi,

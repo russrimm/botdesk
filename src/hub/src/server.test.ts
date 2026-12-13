@@ -4,15 +4,15 @@ import type { FastifyInstance } from 'fastify';
 import { loadConfig } from './config';
 import { createContext, type HubContext } from './context';
 import { principalFromHeaders } from './auth';
-import { createHubApp } from './server';
+import { createHubApp, type HubAppOptions } from './server';
 import { coreRoutes } from './routes/core';
 import type { RouteTable } from './routes/define';
 import type { ServerEvent } from '@botdesk/shared';
 
-async function setup(overrides: Parameters<typeof loadConfig>[1] = {}, extra: RouteTable[] = []) {
+async function setup(overrides: Parameters<typeof loadConfig>[1] = {}, extra: RouteTable[] = [], appOptions: HubAppOptions = {}) {
   const config = loadConfig({}, { testMode: true, ...overrides });
   const hub = await createContext(config);
-  const app = await createHubApp(hub, { tables: [coreRoutes(), ...extra], plugins: [] });
+  const app = await createHubApp(hub, { tables: [coreRoutes(), ...extra], plugins: [], ...appOptions });
   await app.ready();
   return { hub, app };
 }
@@ -33,6 +33,25 @@ describe('hub server', () => {
     const res = await app.inject({ method: 'GET', url: '/api/health' });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({ status: 'ok', devMode: true, model: { mode: 'scripted' } });
+  });
+
+  it('runs the drain hooks when the server starts to close, last registered first, and a failing one does not stop the rest', async () => {
+    const order: string[] = [];
+    hub.onDrain.push(() => void order.push('registered first'));
+    hub.onDrain.push(() => {
+      order.push('registered last');
+      throw new Error('drain failed');
+    });
+    await app.close();
+    expect(order).toEqual(['registered last', 'registered first']);
+  });
+
+  it('stops waiting for a drain hook that never finishes, so the server still closes', async () => {
+    // Fastify fails the whole close (and skips closing the sockets) when a preClose hook outlasts its own limit.
+    const stuck = await setup({}, [], { drainTimeoutMs: 100 });
+    stuck.hub.onDrain.push(() => new Promise<void>(() => undefined));
+    await expect(stuck.app.close()).resolves.toBeUndefined();
+    await stuck.hub.close();
   });
 
   it('creates the dev user and settings on first request', async () => {

@@ -9,6 +9,8 @@ import type {
   Id,
   MailMessage,
   Message,
+  PhoneCall,
+  PhoneTranscriptEntry,
   Recording,
   Routine,
   RoutineRun,
@@ -19,6 +21,7 @@ import type {
   Takeover,
 } from '@botdesk/shared';
 import { LIMITS } from '@botdesk/shared';
+import { isCallLive } from '../lib/phone';
 import {
   botKey,
   groupKey,
@@ -89,6 +92,8 @@ export function messageSummary(message: Message): string {
         return part.summary;
       case 'suggestion':
         return 'Has a suggestion.';
+      case 'call':
+        return 'Placed a phone call.';
       case 'voice_memo':
         return 'Sent a voice memo.';
     }
@@ -366,6 +371,59 @@ export function upsertRun(state: AppState, run: RoutineRun): AppState {
   return { ...state, runs: { ...state.runs, [run.routineId]: runs } };
 }
 
+// -- phone calls ------------------------------------------------------------
+
+/** Merge transcript lines by `seq`: a line already there is ignored, order follows `seq`, the newest lines are kept. */
+export function mergeTranscript(current: PhoneTranscriptEntry[], incoming: readonly PhoneTranscriptEntry[]): PhoneTranscriptEntry[] {
+  const known = new Set(current.map((line) => line.seq));
+  const fresh: PhoneTranscriptEntry[] = [];
+  for (const line of incoming) {
+    if (!Number.isInteger(line.seq) || known.has(line.seq)) continue;
+    known.add(line.seq);
+    fresh.push(line);
+  }
+  if (fresh.length === 0) return current;
+  return [...current, ...fresh].sort((a, b) => a.seq - b.seq).slice(-LIMITS.phone.maxTranscriptEntries);
+}
+
+/** What a fetched call may replace: never a call that events already ended, nor a question the owner already closed. */
+export function newerCall(stored: PhoneCall | undefined, fetched: PhoneCall): PhoneCall {
+  if (!stored) return fetched;
+  if (!isCallLive(stored) && isCallLive(fetched)) return stored;
+  const closed = stored.question !== undefined && stored.question.status !== 'pending';
+  return closed && stored.question?.id === fetched.question?.id && fetched.question?.status === 'pending' ? stored : fetched;
+}
+
+/** Every state change of a call arrives as a full snapshot. A question that needs the owner is announced once. */
+export function upsertCall(state: AppState, call: PhoneCall): AppState {
+  const before = state.calls[call.id];
+  let next: AppState = { ...state, calls: upsertById(state.calls, call) };
+  const waiting = before?.question?.status === 'pending' && before.question.id === call.question?.id;
+  if (call.question?.status === 'pending' && !waiting) {
+    next = announce(next, `${next.bots[call.botId]?.name ?? 'Your Bot'} needs an answer to carry on with the phone call.`, 'assertive');
+  }
+  return next;
+}
+
+export function appendCallLine(state: AppState, callId: Id, entry: PhoneTranscriptEntry): AppState {
+  const current = state.callTranscripts[callId];
+  const merged = mergeTranscript(current ?? [], [entry]);
+  return merged === current ? state : { ...state, callTranscripts: { ...state.callTranscripts, [callId]: merged } };
+}
+
+/** A call snapshot from a response: it never takes a call back to an older state than the events already reported. */
+export function setCallSnapshot(state: AppState, call: PhoneCall): AppState {
+  const stored = state.calls[call.id];
+  const kept = newerCall(stored, call);
+  return kept === stored ? state : upsertCall(state, kept);
+}
+
+/** The result of `GET /api/calls/:id`: the call, and the lines that were said before this app connected. */
+export function setFetchedCall(state: AppState, call: PhoneCall, transcript: readonly PhoneTranscriptEntry[]): AppState {
+  const next = setCallSnapshot(state, call);
+  return { ...next, callTranscripts: { ...next.callTranscripts, [call.id]: mergeTranscript(next.callTranscripts[call.id] ?? [], transcript) } };
+}
+
 export function addMail(state: AppState, message: MailMessage): AppState {
   return {
     ...state,
@@ -430,6 +488,10 @@ export function applyServerEvent(state: AppState, event: ServerEvent): AppState 
       return addMail(state, event.message);
     case 'recording.updated':
       return upsertRecording(state, event.recording);
+    case 'call.updated':
+      return upsertCall(state, event.call);
+    case 'call.transcript':
+      return appendCallLine(state, event.callId, event.entry);
     case 'vault.changed':
       return bump(state, 'vault');
     case 'rules.changed':

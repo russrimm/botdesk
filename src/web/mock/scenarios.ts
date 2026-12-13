@@ -1,18 +1,23 @@
 import type { Approval, Id, MessagePart, SecureFormRequest, Takeover } from '@botdesk/shared';
+import { LIMITS, estimateCallCostUsd } from '@botdesk/shared';
+import { CallPlayer, DENTIST, phoneConfig } from './calls';
 import type { ScreenHub } from './screens';
 import { fromNow, type MockHub } from './state';
 
 const text = (t: string): MessagePart => ({ type: 'text', text: t });
 
-/** Scripted bot behavior: makes the mock feel alive (tasks, approvals, forms, take-overs, drafts). */
+/** Scripted bot behavior: makes the mock feel alive (tasks, approvals, forms, take-overs, drafts, phone calls). */
 export class Scenarios {
   private runs = new Map<Id, number>();
   private ambientStarted = false;
+  readonly calls: CallPlayer;
 
   constructor(
     private readonly hub: MockHub,
     private readonly screens: ScreenHub,
-  ) {}
+  ) {
+    this.calls = new CallPlayer(hub);
+  }
 
   private begin(botId: Id): number {
     const token = (this.runs.get(botId) ?? 0) + 1;
@@ -42,7 +47,8 @@ export class Scenarios {
   onUserMessage(botId: Id, conversationId: Id, input: string): void {
     const token = this.begin(botId);
     const t = input.toLowerCase();
-    if (/(^|\W)(approve|buy|order|purchase|checkout)(\W|$)/.test(t)) this.approvalFlow(botId, conversationId, token);
+    if (/(^|\W)(call|phone|dial|ring)(\W|$)/.test(t)) this.callFlow(botId, conversationId, token);
+    else if (/(^|\W)(approve|buy|order|purchase|checkout)(\W|$)/.test(t)) this.approvalFlow(botId, conversationId, token);
     else if (/sign.?in|log.?in|password|credential/.test(t)) this.formFlow(botId, conversationId, token);
     else if (/captcha|take.?over|verify/.test(t)) this.takeoverFlow(botId, conversationId, token);
     else if (/draft|e-?mail|write to|reply/.test(t)) this.draftFlow(botId, conversationId, token);
@@ -161,6 +167,7 @@ export class Scenarios {
   }
 
   onApprovalDecided(approval: Approval): void {
+    if (approval.action.tool === 'phone_call') return this.onCallDecided(approval);
     const hub = this.hub;
     const botId = approval.botId;
     const token = this.begin(botId);
@@ -177,6 +184,68 @@ export class Scenarios {
         authorId: botId,
         parts: [text(allowed ? 'Done. The order is placed (simulated). Confirmation **BD-48213**.' : 'Understood. I won’t do that, and I’ll check with you before trying again.')],
       });
+      hub.setStatus(botId, 'idle');
+    });
+  }
+
+  /** A request to call someone: the Bot asks first, with everything the call may do, and dials only after the owner allows it. */
+  private callFlow(botId: Id, conversationId: Id, token: number): void {
+    const hub = this.hub;
+    hub.after(300, () => this.current(botId, token) && hub.setStatus(botId, 'thinking'));
+    hub.after(1500, () => {
+      if (!this.current(botId, token)) return;
+      const settings = hub.settings.phone;
+      if (!settings.enabled) {
+        hub.addMessage({ conversationId, authorKind: 'bot', authorId: botId, parts: [text('I can’t place calls yet: phone calls are turned off. You can turn them on in Settings, under Phone calls, and then ask me again.')] });
+        hub.setStatus(botId, 'idle');
+        return;
+      }
+      const approval: Approval = {
+        id: hub.next('appr'),
+        userId: hub.user.id,
+        botId,
+        conversationId,
+        runId: hub.next('run'),
+        kind: 'action',
+        action: {
+          tool: 'phone_call',
+          summary: `Call ${DENTIST.number} and ask for ${DENTIST.askFor?.toLowerCase()}: ${DENTIST.purpose}`,
+          target: DENTIST.number,
+          args: {
+            number: DENTIST.number,
+            purpose: DENTIST.purpose,
+            askFor: DENTIST.askFor,
+            facts: DENTIST.facts,
+            authorized: DENTIST.authorized,
+            maxMinutes: settings.maxMinutesPerCall,
+            estimatedMaxCostUsd: estimateCallCostUsd(settings.maxMinutesPerCall * 60, LIMITS.phone.rates),
+            disclosure: phoneConfig(hub).disclosure,
+          },
+        },
+        warnings: ['shares_data'],
+        offerAlways: false,
+        status: 'pending',
+        background: false,
+        createdAt: new Date().toISOString(),
+      };
+      hub.setApproval(approval);
+      hub.addMessage({ conversationId, authorKind: 'bot', authorId: botId, parts: [text('I can call them. Here’s exactly what I’d do. Nothing happens until you say so.'), { type: 'approval', approvalId: approval.id }] });
+      hub.setStatus(botId, 'waiting');
+      hub.notify({ kind: 'needs_approval', title: `${this.botName(botId)} needs approval`, body: approval.action.summary, botId });
+    });
+  }
+
+  private onCallDecided(approval: Approval): void {
+    const hub = this.hub;
+    const botId = approval.botId;
+    this.begin(botId);
+    if (approval.status !== 'allowed') {
+      hub.setStatus(botId, 'idle');
+      hub.addMessage({ conversationId: approval.conversationId, authorKind: 'bot', authorId: botId, parts: [text('Understood. I won’t place the call.')] });
+      return;
+    }
+    hub.after(600, () => {
+      this.calls.place({ ...DENTIST, botId, demo: false });
       hub.setStatus(botId, 'idle');
     });
   }
