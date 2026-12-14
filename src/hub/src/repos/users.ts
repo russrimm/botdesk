@@ -18,6 +18,10 @@ export const COLLECTIONS = {
 /** Users and per-user settings. Other repositories follow the same pattern over `DocStore`. */
 export class UsersRepo {
   readonly #cache = new Map<string, User>();
+  // One lookup-or-create at a time per external ID, so requests that arrive together (`/api/me` and the `/ws` upgrade)
+  // share one user. This guards one process, which is enough while the hub runs one replica (docs/INFRA.md); across
+  // replicas it would take a deterministic document ID or a unique constraint.
+  readonly #inFlight = new Map<string, Promise<User>>();
 
   constructor(
     private readonly store: DocStore,
@@ -25,8 +29,20 @@ export class UsersRepo {
   ) {}
 
   async ensureUser(principal: Principal): Promise<User> {
-    const cached = this.#cache.get(principal.externalId);
+    const { externalId } = principal;
+    const cached = this.#cache.get(externalId);
     if (cached) return cached;
+    const pending = this.#inFlight.get(externalId);
+    if (pending) return pending;
+    // Registered before any await and cleared when the attempt settles either way, so a failed attempt can be retried.
+    const attempt = this.#findOrCreate(principal).finally(() => {
+      this.#inFlight.delete(externalId);
+    });
+    this.#inFlight.set(externalId, attempt);
+    return attempt;
+  }
+
+  async #findOrCreate(principal: Principal): Promise<User> {
     const [existing] = await this.store.list<User>(COLLECTIONS.users, {
       where: { externalId: principal.externalId },
       limit: 1,
