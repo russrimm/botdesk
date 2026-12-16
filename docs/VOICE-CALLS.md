@@ -2,15 +2,16 @@
 
 BotDesk Bots can place outbound phone calls the way Grok Bot does. The Bot dials a business, talks through a speech-to-speech model in near real time, copes with hold music, phone menus (touch tones) and transfers, shows you a live transcript, asks you for a missing fact or an approval in the middle of the call, and reports back when it ends. The call bridge runs inside the hub (Azure Container Apps), the voice model runs on Microsoft Foundry, and the phone line comes from a carrier (Twilio first).
 
-> **Status: implemented behind a flag, off by default, and verified only against fakes.** `VOICE_CALLS_ENABLED` defaults to false and every user's "Phone calls" setting defaults to off. **No call has been placed through a real carrier, a real Realtime deployment or a real phone.** Section 11 lists what is built, what is not, and what is unverified.
+> **Status: implemented behind a flag, off by default, and verified against fakes plus one probe of the model path.** `VOICE_CALLS_ENABLED` defaults to false and every user's "Phone calls" setting defaults to off. **No call has been placed through a real carrier or a real phone.** Section 11 lists what is built, what is not, and what is unverified.
 
 | Level | What | How it was checked |
 |---|---|---|
 | **Verified by automated tests against fakes** | The whole bridge: dial policy (E.164, country allow-list, deny list, caps), approvals and their fingerprint, the AI disclosure going first, hold and silence handling, answering-machine hang-up, the limits, shutdown, the webhook and stream security checks, the follow-up run, audit entries and the UI | `FakeCarrier` speaks Twilio's REST API, signed webhooks and Media Streams protocol; `FakeRealtimeServer` speaks the Realtime protocol. Both run on loopback (`src/hub/src/telephony/testing.ts`) and run in `npm test` |
 | **Verified only from documentation** (read on 2026-12-11; URLs in section 15) | Twilio's signature rules and Media Streams messages (including `dtmf` in both directions), the Twilio Calls API parameters, the Realtime endpoint, handshake and session shape, the `audio/pcmu` and `audio/pcm` formats, what the `Cognitive Services OpenAI User` role allows | Documentation; the role definition was read with `az role definition list` |
-| **Not verified live** | Anything against real Twilio, a real Realtime deployment, MAI Realtime 1 or a real phone. Azure Container Apps ingress holding a WebSocket open past 240 seconds. The Entra token scope against the realtime endpoint, and whether the realtime path is served on the `cognitiveservices.azure.com` host. Answering-machine detection accuracy. Hold detection quality. The cost estimate against a real bill | Nothing: these need a live run (section 6.9) |
+| **Verified live, model path only** (2026-12-13) | The realtime model with the hub's own client, from a laptop: the Entra scope on the `openai.azure.com` host, `audio/pcmu`, the AI disclosure word for word with first audio about half a second after the request, transcription of the other party, the `end_call` tool, barge-in and per-response token usage. No carrier, no phone, and an admin token rather than `id-hub` | A probe run by the go-live session against the deployment in section 6.2 (reported; the log is not kept in the repository) |
+| **Not verified live** | Anything against real Twilio, MAI Realtime 1 or a real phone. The hub itself calling the realtime deployment with `id-hub`'s managed identity. Azure Container Apps ingress holding a WebSocket open past 240 seconds. Whether the realtime path is served on the `cognitiveservices.azure.com` host (the probe used `openai.azure.com`). Answering-machine detection accuracy. Hold detection quality. The cost estimate against a real bill | Nothing: these need a live run (section 6.9) |
 
-The first live call goes only to Russ's own phone number, and only after the Twilio account and number and a realtime model are ready and the data-flow note in section 9 has been shown to him.
+The first live call goes only to Russ's own phone number, and only after the Twilio account and number are ready (a realtime model has existed since 2026-12-13) and the data-flow note in section 9 has been shown to him.
 
 ## 1. What it does, and how it compares to Grok Bot
 
@@ -163,7 +164,7 @@ Why direct: it is the path that can reach MAI Realtime 1, it is one hop fewer, i
 
 Sources: [Voice Live](https://learn.microsoft.com/azure/ai-services/speech-service/voice-live), [Realtime via SIP](https://learn.microsoft.com/azure/foundry/openai/how-to/realtime-audio-sip), [GPT-Live](https://learn.microsoft.com/azure/foundry/openai/how-to/gpt-live).
 
-**The other party needs a transcription deployment.** Azure requires the name of an existing transcription deployment in `input_audio_transcription` (`session.audio.input.transcription.model` in the GA session shape): Learn calls this an "Azure deviation" from the OpenAI reference ([Realtime API reference](https://learn.microsoft.com/azure/foundry/openai/realtime-audio-reference)). The live transcript of the other party therefore needs a small transcription deployment next to the realtime one (`VOICE_TRANSCRIPTION_DEPLOYMENT`). Without it only the assistant's side is transcribed. The REST reference lists `whisper-1`, `gpt-4o-mini-transcribe`, `gpt-4o-mini-transcribe-2025-12-15`, `gpt-4o-transcribe`, `gpt-4o-transcribe-diarize` and `gpt-realtime-whisper` as the models; which of them a realtime session accepts on this account has not been tried.
+**The other party needs a transcription deployment.** Azure requires the name of an existing transcription deployment in `input_audio_transcription` (`session.audio.input.transcription.model` in the GA session shape): Learn calls this an "Azure deviation" from the OpenAI reference ([Realtime API reference](https://learn.microsoft.com/azure/foundry/openai/realtime-audio-reference)). The live transcript of the other party therefore needs a small transcription deployment next to the realtime one (`VOICE_TRANSCRIPTION_DEPLOYMENT`). Without it only the assistant's side is transcribed. The REST reference lists `whisper-1`, `gpt-4o-mini-transcribe`, `gpt-4o-mini-transcribe-2025-12-15`, `gpt-4o-transcribe`, `gpt-4o-transcribe-diarize` and `gpt-realtime-whisper` as the models; `gpt-4o-mini-transcribe` is accepted: the probe on 2026-12-13 transcribed the other party with it. The others have not been tried.
 
 **Audio.** Twilio's Media Stream carries 8 kHz mono mu-law. The hub asks the model for G.711 mu-law (`audio/pcmu`, `VOICE_REALTIME_AUDIO=g711_ulaw`, the default) and passes the audio through untouched; for a model without G.711 it asks for PCM16 at 24 kHz (`audio/pcm`, `VOICE_REALTIME_AUDIO=pcm16`) and resamples both ways in the hub. Learn's REST reference lists `audio/pcm` (with a `rate` of 24000), `audio/pcmu` and `audio/pcma` (the last two with only a `type`), and Twilio's own Realtime sample sends `{ "type": "audio/pcmu" }` ([sample](https://github.com/twilio-samples/speech-assistant-openai-realtime-api-node)). That a given model accepts `audio/pcmu`, and exactly which shape of the format object the service tolerates, is not verified live: if the first session update is refused, compare what `audioFormat()` in `realtime-client.ts` sends with those. (GPT-Live's schema is different: it takes a `rate` of 8000 for G.711, and it is not what this client speaks.)
 
@@ -205,7 +206,7 @@ What is **not** done: there is no automatic "call back later", and there is no g
 
 ## 6. Setup, step by step
 
-Everything below is for an operator. Nothing here has been run live yet; section 6.9 is the plan for the first run.
+Everything below is for an operator. The model deployments in section 6.2 exist and were probed on 2026-12-13; the Twilio steps and the first call have not been run, and section 6.9 is the plan for the first run.
 
 ### 6.1 Twilio
 
@@ -222,9 +223,16 @@ Everything below is for an operator. Nothing here has been run live yet; section
 - **Its region cannot host one.** `az cognitiveservices model list -l eastus` lists no `gpt-realtime*`, `gpt-live*`, transcription or MAI realtime model for this subscription. The same command lists `gpt-realtime-2.1` (version `2026-07-07`) in `eastus2`, `swedencentral`, `westus3` and `francecentral`. So the realtime deployment goes on a Foundry resource in a region that offers the model, not on the shared account.
 - The only realtime deployment in the subscription belongs to another project's account in `eastus2`. The quota listing showed 1 of 10 units used for `gpt-realtime-2.1` (GlobalStandard) there. BotDesk must not use that deployment or its account without that project's owner's approval.
 
+**State on 2026-12-13** (`botdesk-dev`, read back from Azure):
+
+- A dedicated account now exists, created by hand with the subscription owner's approval: `ai-botdesk-voice-j2ixipbsk2gmg` in `rg-botdesk-dev`, `eastus2` (AIServices S0, key authentication off, tagged `managed-by=manual`). Its deployments are `gpt-realtime-2.1` (2026-07-07) and `gpt-4o-mini-transcribe` (2025-12-15), both GlobalStandard at capacity 1. Its realtime endpoint is `https://ai-botdesk-voice-j2ixipbsk2gmg.openai.azure.com/`.
+- No role is assigned on it yet. The template assigns `id-hub` the role when `VOICE_FOUNDRY_ACCOUNT_NAME` is set; also set `VOICE_FOUNDRY_RESOURCE_GROUP=rg-botdesk-dev`, because an empty value means the shared Foundry account's resource group.
+- A probe from a laptop passed five checks against these deployments (the table at the top of this guide, and `docs/INFRA.md` section 12). It cost about 4 cents.
+- The account lives in the environment's resource group, so `azd down` deletes it (`docs/INFRA.md` section 13).
+
 **The approval gate.** Creating a deployment adds a billable resource and uses quota that other projects in the subscription share. Nothing in this repository creates one, and the Bicep template adds only a role assignment (section 6.3). A person creates it, after the subscription owner has approved it explicitly.
 
-**Steps** (the commands were checked against `az ... --help` and the listings above; none was run):
+**Steps** (the commands were checked against `az ... --help` and the listings above; none had been run when this section was written, and the state above says what exists now):
 
 1. Check what the region offers, and what quota is left:
 
@@ -257,7 +265,7 @@ Everything below is for an operator. Nothing here has been run live yet; section
    (az cognitiveservices account show -g <rg> -n <voice-account> --subscription $sub --query properties.endpoints -o json | ConvertFrom-Json).'OpenAI Realtime API'
    ```
 
-   Learn's WebSocket examples use that `https://<account>.openai.azure.com` host. The hub falls back to `FOUNDRY_ENDPOINT`, which is the `https://<account>.cognitiveservices.azure.com` host; whether the realtime path is served there has not been tried, so set `VOICE_REALTIME_ENDPOINT` to the `openai.azure.com` host and use the other only if you verified it.
+   Learn's WebSocket examples use that `https://<account>.openai.azure.com` host. The hub falls back to `FOUNDRY_ENDPOINT`, which is the `https://<account>.cognitiveservices.azure.com` host; whether the realtime path is served there has not been tried, so set `VOICE_REALTIME_ENDPOINT` to the `openai.azure.com` host (the host the 2026-12-13 probe used) and use the other only if you verified it.
 
 Data note: a GlobalStandard deployment may process prompts and responses in any geography where the model is deployed, while data at rest stays in the resource's geography ([Learn: data privacy](https://learn.microsoft.com/azure/foundry/responsible-ai/openai/data-privacy)). Section 9 has the rest.
 
@@ -375,6 +383,8 @@ npx vitest run src/hub/src/telephony src/shared/src/phone.test.ts      # the bri
    A pass says "the WebSocket stayed open for 330 s" (the script prints the measured time, so it may read a second or two more), which is past 240. A failure names the close code and when it happened. **Run it before the first long call.**
 
 ### 6.9 The first live test (your own phone only)
+
+**Where this stands (2026-12-13).** Done: the realtime and transcription deployments exist and were probed (section 6.2), the hub was redeployed with calls off, and sign-in on `botdesk-dev` is restricted to the admin account (`docs/INFRA.md` section 12). Left: an upgraded Twilio account and a Voice number, the token (`scripts/store-twilio-token.ps1`), the voice settings and `azd provision` with the flag on, the `scripts/live-voice-check.mjs` hold, and then the first call.
 
 Do not start until every item is true:
 
