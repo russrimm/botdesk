@@ -81,7 +81,7 @@ Off by default (`VOICE_CALLS_ENABLED`, and each user's own setting). Everything 
 - To stop calls: turn the user's **Settings > Phone calls** off (hangs up their calls), or `azd env set ENABLE_VOICE_CALLS false` and `azd provision` (section 6.10 of that document has the rest of the undo, including rotating the Twilio auth token).
 - `node scripts/live-voice-check.mjs <hub url>` checks the carrier endpoints of a deployed hub without placing a call. A webhook that answers 403 for Twilio usually means `PUBLIC_BASE_URL` is not the exact `https://` origin Twilio calls.
 - Calls cost money (the carrier and the voice model bill by the minute, a hold included). The estimates on the approval card are not a bill: compare Twilio's usage page and Azure's.
-- Rotate the Twilio auth token in Twilio, store the new value in Key Vault as `twilio-auth-token` (`docs/VOICE-CALLS.md` section 6.5), and expect the hub to restart.
+- Rotate the Twilio auth token in Twilio, store the new value in Key Vault as `twilio-auth-token` (run `scripts/store-twilio-token.ps1`; details in `docs/VOICE-CALLS.md` section 6.5), and expect the hub to restart.
 
 ## Before and after an upgrade
 
