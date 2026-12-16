@@ -128,6 +128,7 @@ Phone calls are an optional extra (`ENABLE_VOICE_CALLS`, off by default) that ne
 | [`docs/COMPUTER-SERVER.md`](docs/COMPUTER-SERVER.md), [`docs/BACKENDS-MICROSOFT.md`](docs/BACKENDS-MICROSOFT.md) | The computer backends. |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | What is out of scope and what to do next. |
 | [`docs/BUILD-RULES.md`](docs/BUILD-RULES.md) | Engineering conventions. |
+| [`docs/notes/`](docs/notes/README.md) | Dated working notes: the first research pass and a code review. Snapshots, not current documentation. |
 
 ## Responsible use
 
