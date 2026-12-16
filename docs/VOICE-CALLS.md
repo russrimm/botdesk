@@ -291,7 +291,9 @@ Then repeat the first-live-test checklist (section 6.9).
 
 The token is never a Bicep parameter, never an `azd env` value and never in a committed file. The operator stores it in Key Vault **before** provisioning with the flag on. The template then declares `twilio-auth-token` as a Container Apps secret that is a Key Vault reference (`keyVaultUrl: '${keyVaultEndpoint}secrets/twilio-auth-token'`, `identity: <id-hub>`), exactly like `vapid-private-key`, and `id-hub` reads it through its Key Vault Secrets User role (`docs/INFRA.md` section 3).
 
-In the default layout (`ENABLE_PRIVATE_NETWORKING=true`) the vault's data plane is not reachable from your machine, so `az keyvault secret set` fails with a "public network access is disabled" error. Write the secret through ARM, which is what the postprovision hook does. This needs Owner or Contributor on the resource group (the deployer's role is enough; no Key Vault data role):
+In the default layout (`ENABLE_PRIVATE_NETWORKING=true`) the vault's data plane is not reachable from your machine, so `az keyvault secret set` fails with a "public network access is disabled" error. Write the secret through ARM, which is what the postprovision hook does. This needs Owner or Contributor on the resource group (the deployer's role is enough; no Key Vault data role).
+
+The easiest way is `scripts/store-twilio-token.ps1` (PowerShell 7), run from the repository root. It reads the subscription, resource group and vault name from the azd environment, asks for the token at a hidden prompt, writes it through ARM and checks that the secret exists. Run it with `-DryRun` first: that only reads from Azure, asks nothing and stores nothing. Running it again stores a new version, which is how you rotate the token. What it does is the snippet below:
 
 ```powershell
 $sub = '<subscription id>'
