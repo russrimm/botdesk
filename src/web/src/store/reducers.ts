@@ -156,7 +156,13 @@ function attach(state: AppState, key: ConvKey, message: Message): AppState {
 
 export function upsertMessage(state: AppState, message: Message, opts: { live?: boolean } = {}): AppState {
   const existed = state.messages[message.id] !== undefined;
-  let next: AppState = { ...state, messages: { ...state.messages, [message.id]: message } };
+  let next: AppState = {
+    ...state,
+    messages: { ...state.messages, [message.id]: message },
+    liveMessageIds: opts.live
+      ? [...state.liveMessageIds.filter((id) => id !== message.id).slice(-31), message.id]
+      : state.liveMessageIds,
+  };
   const key = resolveKey(next, message);
   if (!key) return next;
   next = attach(next, key, message);
