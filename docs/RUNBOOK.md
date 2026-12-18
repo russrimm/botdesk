@@ -67,6 +67,28 @@ The WSL2 desktop has its own scripts: `scripts\wsl-status.ps1`, `wsl-start.ps1 [
 | After killing `npm run dev` on Windows a port stays busy | tsx starts the server as a child process. Kill the tree: `taskkill /PID <pid> /T /F` |
 | `live-e2e` says to set `FOUNDRY_ENDPOINT` | The scenarios need the real model and an identity from `az login` with access to the resource |
 
+### Dictation in an embedded browser or Windows VDI
+
+Chat dictation uses the browser's Web Speech API. It does not use the hub's model or phone-call service, and an offline scripted hub does not make browser speech recognition work offline. An available `SpeechRecognition` constructor does not prove that its speech service is usable. The dictation error includes the browser's error code:
+
+| Code | What to check |
+|---|---|
+| `not-allowed` / `NotAllowedError` / `SecurityError` | The browser or host disallowed speech input. Check the site's permission and Windows microphone privacy controls; this code alone does not identify which layer denied access |
+| `audio-capture` | Audio capture failed. Check the input device in the **VDI guest's** Windows **Settings > System > Sound** and its input test; if unavailable there, ask the VDI administrator to verify microphone redirection |
+| `network` | The recognition service's network communication failed. Check connectivity and administrator-managed proxy/network restrictions; changing microphone permissions is not a fix for this code |
+| `service-not-allowed` / `NotSupportedError` | The requested speech service is unavailable or disallowed. Compare with standalone Edge; this is not proof of microphone denial or a blanket WebView2 limitation |
+| `language-not-supported` | The recognition service does not support the browser's selected language. Check the browser language or try another browser with speech-recognition support |
+| Other codes | Keep the exact code when reporting the failure. Do not infer microphone denial from a generic speech error |
+
+1. Open the same `http://localhost:8787` URL in **standalone Microsoft Edge on the same VDI**, allow the site's microphone only if prompted and desired, and try Dictate. Success there narrows the failure to the embedded-host path, but does not distinguish host permissions from its speech service. Edge site permissions do not grant permissions to the separate embedded browser.
+2. For a permission-related code, inspect **Settings > Privacy & security > Microphone** on the VDI guest, including **Microphone access** and **Let desktop apps access your microphone**. The local endpoint's remote-desktop client also needs microphone access for redirection. If organization-managed, ask the administrator; do not bypass policy.
+3. WebView2 hosts can handle permission requests and replace the normal permission UI. If standalone Edge works but the embedded browser fails, report the exact error to the host application's support team rather than assuming an Edge settings change will fix the host.
+4. If the guest's input test fails, ask the administrator to check the remote-desktop client's microphone redirection and session-host policy. For Azure Virtual Desktop, microphone redirection uses `audiocapturemode:i:1`; a restrictive host policy still takes precedence. Teams with media optimization can work independently of this redirection, so working Teams is not proof that ordinary guest applications have an input device.
+
+A successful OS microphone test is relevant only to the machine where it ran. A local microphone-use indicator does not establish the embedded browser's permission state or speech-service availability. Record the error code, test location, and standalone Edge comparison before attributing the failure to Windows, VDI, or WebView2.
+
+References: [speech error codes](https://developer.mozilla.org/en-US/docs/Web/API/SpeechRecognitionErrorEvent/error), [WebView2 host permissions](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/overview-features-apis#browser-features), [Windows microphone controls](https://support.microsoft.com/en-us/windows/privacy/turn-on-app-permissions-for-your-microphone-in-windows), and [VDI audio redirection and Teams optimization](https://learn.microsoft.com/en-us/azure/virtual-desktop/redirection-configure-audio-video).
+
 ## Routines and mail
 
 - The scheduler runs inside the hub and takes a lease, so run **one replica** (the Bicep template sets min and max to 1). Rate limits are per replica.

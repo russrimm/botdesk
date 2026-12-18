@@ -37,10 +37,33 @@ interface SpeechRecognitionLike {
   onend: (() => void) | null;
 }
 
-/** Feature-detect the Web Speech API (Chromium/Safari expose it, Firefox does not). */
+/** Constructor availability does not guarantee a usable speech recognition service. */
 export function getSpeechRecognition(win: Window & typeof globalThis = window): (new () => SpeechRecognitionLike) | null {
   const w = win as unknown as { SpeechRecognition?: new () => SpeechRecognitionLike; webkitSpeechRecognition?: new () => SpeechRecognitionLike };
   return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
+}
+
+function dictationErrorMessage(code: string): string | null {
+  switch (code) {
+    case 'aborted':
+    case 'no-speech':
+      return null;
+    case 'not-allowed':
+    case 'NotAllowedError':
+    case 'SecurityError':
+      return `Speech input was disallowed (${code}). Check site or host permission and Windows microphone privacy settings.`;
+    case 'audio-capture':
+      return `Audio capture failed (${code}). Check the input device and, on VDI, microphone redirection.`;
+    case 'network':
+      return `Speech recognition could not reach its service (${code}). Check the network connection or try dictation in a standalone browser.`;
+    case 'service-not-allowed':
+    case 'NotSupportedError':
+      return `The speech recognition service is unavailable or disallowed (${code}). Try dictation in standalone Edge or another supported browser.`;
+    case 'language-not-supported':
+      return `The speech recognition language is not supported (${code}). Check the browser language or try another supported browser.`;
+    default:
+      return `Speech recognition failed (${code}). Try dictation in a standalone browser and include this code when reporting the problem.`;
+  }
 }
 
 function readAsBase64(file: File): Promise<string> {
@@ -178,48 +201,64 @@ export function Composer({ convKey, placeholder, mentionOptions, replyTo, onCanc
     if (accepted.length) setFiles((current) => [...current, ...accepted]);
   };
 
-  const stopDictation = (): void => {
-    recognition.current?.stop();
+  const clearDictation = (): void => {
+    const rec = recognition.current;
+    if (rec) {
+      rec.onresult = null;
+      rec.onerror = null;
+      rec.onend = null;
+    }
     recognition.current = null;
     setListening(false);
     setInterim('');
   };
 
+  const stopDictation = (): void => {
+    const rec = recognition.current;
+    clearDictation();
+    rec?.stop();
+  };
+
+  const reportDictationError = (code: string): void => {
+    const message = dictationErrorMessage(code);
+    if (message) toast.show(message, { tone: 'error' });
+    clearDictation();
+  };
+
   const toggleDictation = (): void => {
     if (listening) return stopDictation();
     if (!Speech) return;
-    const rec = new Speech();
-    rec.lang = globalThis.navigator?.language ?? 'en-US';
-    rec.continuous = true;
-    rec.interimResults = true;
-    rec.onresult = (event) => {
-      let finalText = '';
-      let partial = '';
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        const result = event.results[i];
-        const transcript = result?.[0]?.transcript ?? '';
-        if (result?.isFinal) finalText += transcript;
-        else partial += transcript;
-      }
-      if (finalText) {
-        const base = latestText.current;
-        const joined = `${base}${base && !/\s$/.test(base) ? ' ' : ''}${finalText.trim()}`;
-        latestText.current = joined;
-        actions.setComposerText(convKey, joined);
-      }
-      setInterim(partial);
-    };
-    rec.onerror = (event) => {
-      if (event.error !== 'aborted' && event.error !== 'no-speech') toast.show('Dictation stopped. Check microphone access.', { tone: 'error' });
-      stopDictation();
-    };
-    rec.onend = () => {
-      setListening(false);
-      setInterim('');
-    };
-    recognition.current = rec;
-    rec.start();
-    setListening(true);
+    try {
+      const rec = new Speech();
+      rec.lang = globalThis.navigator?.language ?? 'en-US';
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.onresult = (event) => {
+        let finalText = '';
+        let partial = '';
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const result = event.results[i];
+          const transcript = result?.[0]?.transcript ?? '';
+          if (result?.isFinal) finalText += transcript;
+          else partial += transcript;
+        }
+        if (finalText) {
+          const base = latestText.current;
+          const joined = `${base}${base && !/\s$/.test(base) ? ' ' : ''}${finalText.trim()}`;
+          latestText.current = joined;
+          actions.setComposerText(convKey, joined);
+        }
+        setInterim(partial);
+      };
+      rec.onerror = (event) => reportDictationError(event.error);
+      rec.onend = clearDictation;
+      recognition.current = rec;
+      setListening(true);
+      rec.start();
+    } catch (error) {
+      const code = error instanceof Error || error instanceof DOMException ? error.name : 'unknown';
+      reportDictationError(code);
+    }
   };
 
   const canSend = text.trim().length > 0 || files.length > 0;
