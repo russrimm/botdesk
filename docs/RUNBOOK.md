@@ -15,6 +15,38 @@ How to run, inspect and fix BotDesk. Azure operations are in `docs/INFRA.md` sec
 
 `AUTH_MODE=dev` (the default) is for one person on one machine: it listens on loopback only, and everybody is the same user. Use `AUTH_MODE=entra` behind Container Apps authentication for anything shared.
 
+## Hands-free chat dictation
+
+Enable **Hands-free auto-send** in the composer and choose **Silence** from 500 to 1000 milliseconds
+(default 750). The preference is saved in this browser, but enabling it never opens the microphone.
+Send or clear an existing typed draft first; turn hands-free off to append speech with manual dictation.
+
+Select **Dictate** for one utterance. Recognition results and the browser's speech-start/end events
+reset the inactivity timer; a missing speech-end event never disables the result-inactivity fallback.
+This measures recognition inactivity, not microphone audio levels, so a pause in transcription can
+also end an utterance. After inactivity, BotDesk requests final recognition results
+and waits for recognition to end before sending. A finalization delay can make the actual send later
+than the selected silence duration. An unresolved interim tail is never automatically submitted.
+This sends finalized text through the normal selected chat mode, not streamed microphone audio.
+
+**Stop dictation** keeps the recognized draft without sending. **Send** remains a manual escape;
+review any provisional words first. Editing the draft, changing the silence setting, disabling
+hands-free, hiding or leaving the conversation, muting voice, and starting reply playback cancel
+pending recognition callbacks. Starting dictation stops Dragon playback and invalidates pending
+autoplay; starting playback stops capture before audio can play. There is no automatic microphone
+rearming after a reply: select **Dictate** again for the next utterance.
+
+Recognition and auto-send failures retain the draft. If a POST failed, use the failed message's
+**Retry** or review the retained draft before sending again; do not do both. A missing final result
+reports a review-and-send error instead of sending a truncated utterance.
+
+This uses the existing browser Web Speech API service, with no new transcription provider. A
+`network` recognition error after microphone permission is accepted is a service/network failure,
+not proof of permission denial or blanket WebView2 incompatibility. On the reported Windows VDI,
+standalone Edge dictation worked while the embedded host returned `network`; this feature does not
+repair that host path. Physical microphone and speaker behavior still require a user-operated check
+in a browser whose recognition service works.
+
 ## Where the data is
 
 `BOTDESK_HOME` (default `%LOCALAPPDATA%\botdesk`, or `$XDG_DATA_HOME/botdesk`):
