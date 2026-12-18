@@ -21,8 +21,10 @@ Enable **Hands-free auto-send** in the composer and choose **Silence** from 500 
 (default 750). The preference is saved in this browser, but enabling it never opens the microphone.
 Send or clear an existing typed draft first; turn hands-free off to append speech with manual dictation.
 
-Select **Dictate** for one utterance. Speech recognition activity and the browser's speech-start/end
-events reset or suspend the inactivity timer. After silence, BotDesk requests final recognition results
+Select **Dictate** for one utterance. Recognition results and the browser's speech-start/end events
+reset the inactivity timer; a missing speech-end event never disables the result-inactivity fallback.
+This measures recognition inactivity, not microphone audio levels, so a pause in transcription can
+also end an utterance. After inactivity, BotDesk requests final recognition results
 and waits for recognition to end before sending. A finalization delay can make the actual send later
 than the selected silence duration. An unresolved interim tail is never automatically submitted.
 This sends finalized text through the normal selected chat mode, not streamed microphone audio.

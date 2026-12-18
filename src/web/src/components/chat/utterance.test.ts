@@ -52,11 +52,15 @@ describe('hands-free utterance finalization', () => {
     expect(done).toHaveBeenCalledOnce();
   });
 
-  it('keeps listening through actual speech, and resets inactivity on continued recognition', () => {
+  it('keeps listening while recognition progresses and resets inactivity on speech events', () => {
     const { rec, done } = setup(500);
     rec.onspeechstart?.();
     result(rec, [['Find', false]]);
-    vi.advanceTimersByTime(2000);
+    vi.advanceTimersByTime(499);
+    result(rec, [['Find a', false]]);
+    vi.advanceTimersByTime(499);
+    rec.onspeechstart?.();
+    vi.advanceTimersByTime(499);
     expect(rec.stop).not.toHaveBeenCalled();
     rec.onspeechend?.();
     vi.advanceTimersByTime(499);
@@ -68,6 +72,19 @@ describe('hands-free utterance finalization', () => {
     rec.onend?.();
     vi.advanceTimersByTime(0);
     expect(done).toHaveBeenCalledWith('Find a chair', undefined);
+  });
+
+  it.each([500, 1000])('finalizes after %sms of result inactivity when speechend never arrives', (ms) => {
+    const { rec, done } = setup(ms);
+    rec.onspeechstart?.();
+    result(rec, [['Hello there', true]]);
+    vi.advanceTimersByTime(ms - 1);
+    expect(rec.stop).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(rec.stop).toHaveBeenCalledOnce();
+    rec.onend?.();
+    vi.advanceTimersByTime(0);
+    expect(done).toHaveBeenCalledExactlyOnceWith('Hello there', undefined);
   });
 
   it('waits for the final version after stop instead of sending an earlier final plus an interim tail', () => {

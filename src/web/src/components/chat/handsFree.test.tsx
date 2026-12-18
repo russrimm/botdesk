@@ -119,6 +119,27 @@ describe('hands-free composer', () => {
     expect(onSend).not.toHaveBeenCalled();
   });
 
+  it.each([500, 1000])('auto-sends finalized speech after %sms without a speechend event or Send click', async (ms) => {
+    const { onSend, box } = setup();
+    enable(ms);
+    const rec = start();
+    rec.stop.mockImplementation(() => {
+      result(rec, 'Book a table tonight');
+      rec.onend?.();
+    });
+    act(() => rec.onspeechstart?.());
+    result(rec, 'Book a table', false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(ms - 1); });
+    expect(onSend).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(rec.stop).toHaveBeenCalledOnce();
+    await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    expect(onSend).toHaveBeenCalledExactlyOnceWith({ text: 'Book a table tonight', attachments: undefined, replyToId: undefined });
+    expect(box.value).toBe('');
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(onSend).toHaveBeenCalledOnce();
+  });
+
   it('never sends a provisional tail and keeps it for manual review', async () => {
     const { onSend, box } = setup();
     enable();

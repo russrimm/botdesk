@@ -23,7 +23,6 @@ export function silenceDuration(value: unknown): number {
 /** One explicitly started capture. Stop requests final results; only onend can authorize a send. */
 export class Utterance {
   #active = true;
-  #speaking = false;
   #ended = false;
   #stopping = false;
   #lastActivity: number | undefined;
@@ -39,13 +38,10 @@ export class Utterance {
   ) {
     rec.onspeechstart = () => {
       if (!this.#active || this.#stopping) return;
-      this.#speaking = true;
-      this.#lastActivity = Date.now();
-      clearTimeout(this.#timer);
+      if (this.#lastActivity !== undefined) this.#activity();
     };
     rec.onspeechend = () => {
       if (!this.#active || this.#stopping) return;
-      this.#speaking = false;
       this.#activity();
     };
     rec.onresult = (event) => {
@@ -65,7 +61,6 @@ export class Utterance {
     rec.onend = () => {
       if (!this.#active) return;
       this.#ended = true;
-      this.#speaking = false;
       clearTimeout(this.#watchdog);
       this.#schedule();
     };
@@ -86,7 +81,8 @@ export class Utterance {
 
   #schedule(): void {
     clearTimeout(this.#timer);
-    if (!this.#active || this.#speaking) return;
+    // Some engines defer speechend until stop(); recognition inactivity must still request finalization.
+    if (!this.#active) return;
     if (this.#lastActivity === undefined) {
       if (this.#ended) this.#finish(null);
       return;
