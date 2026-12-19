@@ -98,6 +98,7 @@ export interface ConversationService {
 }
 
 export interface RunRequest {
+  chatMode?: 'fast' | 'agent';
   userId: Id;
   botId: Id;
   /** The text handed to the bot (user message, routine instruction, incoming-mail summary...). */

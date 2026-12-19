@@ -1,4 +1,37 @@
 /* ---------- conversation frame ---------- */
+.chat-controls {
+  margin-bottom: 8px;
+}
+
+.chat-controls__row,
+.chat-controls__mode,
+.chat-controls__toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.chat-controls__row {
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  font-size: 13px;
+}
+
+.chat-controls__mode select {
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+}
+
+.chat-controls__error {
+  margin: 6px 0;
+  color: var(--danger);
+  font-size: 13px;
+}
+
 .conv {
   position: relative;
   display: flex;
@@ -401,6 +434,93 @@
     max-height: 48px;
     opacity: 1;
   }
+}
+
+.native-voice {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.native-voice__dial {
+  display: grid;
+  gap: 8px;
+}
+
+.native-voice__contacts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 8px;
+}
+
+.native-voice__contact {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border: 1px solid var(--accent-line);
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.native-voice__contact:hover {
+  background: var(--accent-line);
+}
+
+.native-voice__contact small {
+  display: block;
+  opacity: 0.85;
+}
+
+.native-voice__phone {
+  font-size: 1.25rem;
+  line-height: 1;
+}
+
+.native-voice__call {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.native-voice__call [role='status'] {
+  flex: 1;
+  font-weight: 600;
+}
+
+.native-voice__ring {
+  width: 12px;
+  height: 12px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+}
+
+.native-voice__call[data-state='connecting'] .native-voice__ring {
+  animation: native-voice-ring 1.2s ease-out infinite;
+}
+
+@keyframes native-voice-ring {
+  from { box-shadow: 0 0 0 0 var(--accent-line); }
+  to { box-shadow: 0 0 0 12px transparent; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .native-voice__call[data-state='connecting'] .native-voice__ring { animation: none; }
+}
+
+.native-voice__captions {
+  max-height: 160px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+
+.native-voice__captions p {
+  margin: 4px 0;
 }
 
 .reactions {

@@ -190,7 +190,7 @@ export function createActions({ store, api }: ActionDeps) {
     return res.message;
   }
 
-  async function sendMessage(key: ConvKey, request: SendMessageRequest, retryOf?: Id): Promise<void> {
+  async function sendMessage(key: ConvKey, request: SendMessageRequest, retryOf?: Id): Promise<Message | undefined> {
     const id = retryOf ?? localId('local');
     const now = new Date().toISOString();
     if (retryOf) {
@@ -227,6 +227,7 @@ export function createActions({ store, api }: ActionDeps) {
     try {
       const message = await postMessage(key, request);
       update((s) => resolvePending(s, id, message));
+      return message;
     } catch (error) {
       update((s) => failPending(s, id, friendlyError(error)));
     }

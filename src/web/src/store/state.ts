@@ -100,6 +100,8 @@ export interface AppState {
   groups: Record<Id, Group>;
   conversations: Record<string, ConversationState>;
   messages: Record<Id, Message>;
+  /** Recent socket-created messages, distinct from fetched history, for tab-local playback intent. */
+  liveMessageIds: Id[];
   /** Optimistic sends keyed by their local message id. */
   pending: Record<Id, PendingSend>;
   convByConversationId: Record<Id, ConvKey>;
@@ -142,6 +144,7 @@ export function createInitialState(overrides: { lastRead?: Record<string, string
     groups: {},
     conversations: {},
     messages: {},
+    liveMessageIds: [],
     pending: {},
     convByConversationId: {},
     lastRead: overrides.lastRead ?? {},
