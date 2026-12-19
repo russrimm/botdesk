@@ -39,7 +39,7 @@ How to run, inspect and fix BotDesk. Azure operations are in `docs/INFRA.md` sec
 |---|---|
 | Develop (scripted model, local Chromium, reload on change) | `npm run build:web` once, then `npm run dev`. Open `http://localhost:8787` |
 | Use the real model | Set `FOUNDRY_ENDPOINT` (and `FOUNDRY_DEPLOYMENT`), run `az login`, then `npm run dev` |
-| Run the production bundle | `npm run build`, then `node src/hub/dist/main.mjs` with the environment you want. The bundle loads Playwright from `node_modules`, where only `src/computer-core` has it, so on a workstation the Bot's computer will not start from the bundle: use `npm start -w @botdesk/hub` there (or the container image, which installs it). |
+| Run the production bundle | `npm run build`, then `node src/hub/dist/main.mjs` with the environment you want. The bundle loads Playwright from `node_modules`; if the Bot's computer reports a missing browser component, run `npm ci` and restart. |
 | Dedicated Linux desktop (Windows) | `scripts\wsl-setup.ps1`, `npm run build:computer`, then `COMPUTER_BACKEND=local-linux-desktop` |
 | Everything that checks it works | `npm run lint && npm run typecheck && npm test && npm run build && npm run e2e` |
 | Real model, real browser | `FOUNDRY_ENDPOINT=... node scripts/live-e2e.mjs --start` (add `--suite wsl` for the Linux desktop) |

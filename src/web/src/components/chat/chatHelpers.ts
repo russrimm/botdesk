@@ -9,8 +9,8 @@ export function startersFor(mode: 'fast' | 'agent'): string[] {
 }
 
 /** Whether a message gets a "Read aloud" button: a Bot's plain text reply, not a card that asks for a decision or a secret. */
-export function isSpeakableReply(message: Pick<Message, 'authorKind' | 'parts'>): boolean {
-  if (message.authorKind !== 'bot') return false;
+export function isSpeakableReply(message: Pick<Message, 'authorKind' | 'parts'> & { origin?: Message['origin'] }): boolean {
+  if (message.authorKind !== 'bot' || message.origin === 'system') return false;
   if (message.parts.some((part) => part.type === 'approval' || part.type === 'secure_form' || part.type === 'takeover')) return false;
   return message.parts.some((part) => part.type === 'text' && part.text.trim().length > 0);
 }

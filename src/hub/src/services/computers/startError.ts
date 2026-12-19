@@ -8,7 +8,7 @@ export function computerStartMessage(error: unknown): string {
   const code = typeof error === 'object' && error !== null && 'code' in error ? String((error as { code?: unknown }).code) : '';
   const raw = errorText(error);
   if (code === 'ERR_MODULE_NOT_FOUND' || MISSING_MODULE.test(raw)) {
-    return 'A browser component this computer needs is not available on this hub. Restart the hub with `npm start` (see the runbook), or reinstall dependencies.';
+    return 'A browser component this computer needs is not installed where the hub can load it. Run "npm ci" in the BotDesk folder and restart the hub.';
   }
   return raw.replace(PATHS, '<path>');
 }

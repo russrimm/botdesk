@@ -5,6 +5,9 @@ import { isSpeakableReply, startersFor } from './chatHelpers';
 const text: MessagePart = { type: 'text', text: 'Here you go.' };
 
 describe('isSpeakableReply', () => {
+  it('does not speak system messages', () => {
+    expect(isSpeakableReply({ authorKind: 'bot', origin: 'system', parts: [text] })).toBe(false);
+  });
   it('speaks a plain Bot reply with text', () => {
     expect(isSpeakableReply({ authorKind: 'bot', parts: [text] })).toBe(true);
   });
