@@ -218,6 +218,7 @@ const STORE_COLLECTIONS = [
   'connectors',
   'connector_secrets',
   'push_subscriptions',
+  'voice_sessions',
   'recordings',
   'suggestions',
   'hub_secrets',

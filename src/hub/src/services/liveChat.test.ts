@@ -93,6 +93,17 @@ describe('native live session ownership and lifecycle', () => {
     }
     await expect(start()).rejects.toThrow(/Wait a minute/);
   });
+  it('ends an active call when its Bot is deleted and does not resurrect the saved record', async () => {
+    const result = await start();
+    incoming({ type: 'session.input_transcript.delta', delta: 'Hi', start_ms: 0, end_ms: 50 });
+    const removing = service.removeForBot('user', 'bot');
+    await vi.advanceTimersByTimeAsync(3000);
+    await removing;
+    expect(sent).toContainEqual({ type: 'session.close' });
+    expect(await service.list('user', 'bot')).toEqual([]);
+    expect(await store.get('voice_sessions', result.id)).toBeUndefined();
+    expect(await service.list('other', 'bot')).toEqual([]);
+  });
   it('does not create a paid session when initial persistence fails', async () => {
     vi.spyOn(store, 'put').mockRejectedValueOnce(new Error('disk full'));
     await expect(start()).rejects.toThrow(/disk full/);

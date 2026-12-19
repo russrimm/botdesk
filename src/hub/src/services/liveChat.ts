@@ -166,6 +166,13 @@ export class LiveChatService {
     this.#disposed = true;
     await Promise.all([...this.#active.values()].map((a) => this.#stop(a, 'Hub shutting down.')));
   }
+  /** A deleted Bot takes its calls with it: end any open call, wait for its last write, then drop the saved sessions. */
+  async removeForBot(userId: string, botId: string): Promise<void> {
+    const open = [...this.#active.values()].filter((a) => a.doc.userId === userId && a.doc.botId === botId);
+    await Promise.all(open.map((a) => this.#stop(a, 'Bot deleted.')));
+    await Promise.all(open.map((a) => a.writes.catch(() => undefined)));
+    await this.deps.store.deleteWhere('voice_sessions', { userId, where: { botId } });
+  }
   #owned(userId: string, id: string): Active {
     const a = this.#active.get(id);
     if (!a || a.doc.userId !== userId) throw new BotdeskError('not_found', 'Voice session not found.', 404);

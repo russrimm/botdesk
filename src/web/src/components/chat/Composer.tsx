@@ -664,9 +664,9 @@ export function Composer({ convKey, placeholder, mentionOptions, replyTo, onCanc
           ) : (
             <>
               <span>
-                <kbd>@</kbd> to mention a Bot ·
-              </span>{' '}
-              <span>drop or paste files to attach</span>
+                <kbd>@</kbd> to mention a Bot{attachmentsAllowed ? ' ·' : ''}
+              </span>
+              {attachmentsAllowed ? <>{' '}<span>drop or paste files to attach</span></> : null}
             </>
           )}
         </p>

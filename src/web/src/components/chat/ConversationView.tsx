@@ -48,7 +48,7 @@ export function buildRows(messages: Message[], now: number = Date.now()): Row[] 
   return rows;
 }
 
-const STARTERS = ['Find the best price for a standing desk', 'Summarize what’s new on example.com', 'Draft a short thank-you note to my team'];
+import { isSpeakableReply, startersFor } from './chatHelpers';
 
 export function ConversationView({ kind, id }: Target) {
   return (
@@ -258,7 +258,7 @@ function ConversationContent({ kind, id }: Target) {
                 {bot?.job ?? (group ? 'Mention a Bot with @ to ask it, or @everyone to ask them all.' : 'Ask for something and it will get to work.')}
               </p>
               <ul className="intro__starters" aria-label="Ideas to start with">
-                {STARTERS.map((text) => (
+                {startersFor(chat.mode).map((text) => (
                   <li key={text}>
                     <button type="button" className="starter" onClick={() => actions.setComposerText(key, text)}>
                       {text}
@@ -292,8 +292,7 @@ function ConversationContent({ kind, id }: Target) {
                 }
                 onReply={(m) => actions.setReplyTo(key, m.id)}
                 onRetry={chat.retry}
-                speech={kind === 'bot' && message.authorKind === 'bot' && message.parts.some((part) => part.type === 'text' && part.text.trim())
-                  ? <ReadReplyButton messageId={message.id} /> : undefined}
+                speech={kind === 'bot' && isSpeakableReply(message) ? <ReadReplyButton messageId={message.id} /> : undefined}
               />
             </div>
           ))}

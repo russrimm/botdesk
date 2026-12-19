@@ -11,7 +11,7 @@ import { Composer, getSpeechRecognition } from './Composer';
 
 const KEY = botKey(scout.id);
 
-function setup(extra: { replyTo?: { id: string; name: string; snippet: string } | null; inGroup?: boolean } = {}) {
+function setup(extra: { replyTo?: { id: string; name: string; snippet: string } | null; inGroup?: boolean; attachmentsAllowed?: boolean } = {}) {
   const onSend = vi.fn();
   const onCancelReply = vi.fn();
   const view = renderApp(
@@ -22,6 +22,7 @@ function setup(extra: { replyTo?: { id: string; name: string; snippet: string } 
       replyTo={extra.replyTo ?? null}
       onCancelReply={onCancelReply}
       onSend={onSend}
+      attachmentsAllowed={extra.attachmentsAllowed ?? true}
     />,
     { state: { bots: byId([scout, ledger]), groups: byId([group()]) } },
   );
@@ -240,6 +241,10 @@ describe('Composer mentions', () => {
 });
 
 describe('Composer hint', () => {
+  it('does not offer to attach files where attachments are not allowed (Fast chat)', () => {
+    const { container } = setup({ attachmentsAllowed: false });
+    expect(container.querySelector('.composer__hint--keys')?.textContent).toBe('@ to mention a Bot');
+  });
   it('teaches Enter to send and Ctrl+Enter (⌘ on a Mac) for a new line once there is text', async () => {
     const user = userEvent.setup();
     const { box, container } = setup();

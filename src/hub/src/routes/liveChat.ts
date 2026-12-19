@@ -24,6 +24,8 @@ export const liveChatPlugin: HubPlugin = (app, hub) => {
   const service = new LiveChatService(hub.config.liveChat, createLiveAzureDependencies(hub));
   hub.services.set('liveChat', service);
   hub.onDrain.push(() => service.close());
+  const stopWatching = core(hub).bots.onDeleted((bot) => service.removeForBot(bot.userId, bot.id));
+  hub.onDrain.push(() => stopWatching());
   app.get('/api/chat/live/capabilities', async (req) => {
     if (!req.user) throw new BotdeskError('unauthorized', 'Sign in required.', 401);
     return { enabled: hub.config.liveChat.enabled, model: hub.config.liveChat.deployment, voice: hub.config.liveChat.voice, preview: true, maxDurationMs: 300_000, personas: listLivePersonas() };

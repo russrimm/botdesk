@@ -69,6 +69,11 @@ export class ApprovalsServiceImpl implements ApprovalPort {
     return getOwned<Approval>(this.hub.store, APPROVALS_COLLECTION, userId, approvalId, 'Approval');
   }
 
+  /** A deleted bot's cards go with it (its run was already stopped, which expired the pending ones). */
+  async removeForBot(userId: Id, botId: Id): Promise<void> {
+    await this.hub.store.deleteWhere(APPROVALS_COLLECTION, { userId, where: { botId } });
+  }
+
   decide(userId: Id, approvalId: Id, decision: ApprovalDecision): Promise<Approval> {
     return this.#writes.run(approvalId, async () => {
       const approval = await this.get(userId, approvalId);

@@ -75,6 +75,7 @@ export async function registerCoreServices(ctx: HubContext): Promise<void> {
   bots.onDeleted(async (bot) => {
     await memory.removeForBot(bot.userId, bot.id);
     await groups.removeBot(bot.userId, bot.id);
+    await approvals.removeForBot(bot.userId, bot.id);
   });
   // A finished run leaves nothing waiting: its approval cards expire and its secure-form values are dropped.
   runs.onRunFinished(async ({ runId }) => {
