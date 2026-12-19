@@ -11,6 +11,8 @@ import { interactionRoutes } from './interactions';
 import { miscRoutes } from './misc';
 import { screenSocketPlugin } from './screen-socket';
 import { vaultRoutes } from './vault';
+import { speechPlugin } from './speech';
+import { liveChatPlugin } from './liveChat';
 
 export type { HubPlugin } from './define';
 
@@ -35,5 +37,5 @@ export function allRouteTables(): RouteTable[] {
 
 /** Non-`ApiEndpoints` routes (`/ws/screens/:id`, `/hooks/:id`, `/files/:id`, OAuth callback, dev model script). */
 export function allPlugins(): HubPlugin[] {
-  return [filesPlugin, screenSocketPlugin, devPlugin, ...featurePlugins()];
+  return [filesPlugin, screenSocketPlugin, devPlugin, speechPlugin, liveChatPlugin, ...featurePlugins()];
 }

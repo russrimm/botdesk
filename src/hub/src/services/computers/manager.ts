@@ -25,6 +25,7 @@ import type { AcquireScreenOptions, ComputerDescriptor, RunContext, ScreenLease 
 import { BACKENDS } from '../../config';
 import type { HubContext } from '../../context';
 import { AbortedError, KeyedQueue, errorText } from '../../util/async';
+import { computerStartMessage } from './startError';
 import { safeAudit } from '../audit';
 import type { BotsServiceImpl } from '../bots';
 import { SERVICE_KEYS, type AuditService, type ComputerService, type ScreenInputTap } from '../types';
@@ -591,8 +592,9 @@ export class ComputerManager implements ComputerService {
         computer = await this.#instance(uc);
       } catch (error) {
         // e.g. a backend that is not wired in this build: say so in the computer's status.
-        this.#setState(uc, 'error', errorText(error));
-        throw error;
+        const message = computerStartMessage(error);
+        this.#setState(uc, 'error', message);
+        throw error instanceof BotdeskError ? error : new BotdeskError('computer_unavailable', `The computer could not be started: ${message}`, 503);
       }
       const status = await computer.status().catch(() => undefined);
       if (status?.state === 'running') {
@@ -612,7 +614,7 @@ export class ComputerManager implements ComputerService {
           throw error;
         }
       } catch (error) {
-        const message = errorText(error);
+        const message = computerStartMessage(error);
         this.#setState(uc, 'error', message);
         throw error instanceof BotdeskError
           ? error

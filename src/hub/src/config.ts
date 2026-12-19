@@ -23,6 +23,15 @@ const EnvSchema = z.object({
   MODEL_MODE: z.enum(['foundry', 'scripted']).optional(),
   FOUNDRY_ENDPOINT: z.string().url().optional(),
   FOUNDRY_DEPLOYMENT: z.string().default('gpt-6-luna'),
+  FAST_CHAT_ENABLED: z.string().optional(),
+  FAST_CHAT_DEPLOYMENT: z.string().min(1).default('gpt-5.4-mini'),
+  LIVE_CHAT_ENABLED: z.string().optional(),
+  LIVE_CHAT_ENDPOINT: z.string().url().optional(),
+  LIVE_CHAT_DEPLOYMENT: z.string().min(1).default('gpt-live-1.1'),
+  LIVE_CHAT_VOICE: z.literal('marin').default('marin'),
+  SPEECH_REGION: z.string().regex(/^[a-z0-9]+$/).optional(),
+  SPEECH_RESOURCE_ID: z.string().regex(/^\/subscriptions\/[^/]+\/resourceGroups\/[^/]+\/providers\/Microsoft\.CognitiveServices\/accounts\/[^/]+$/i).optional(),
+  SPEECH_VOICE: z.string().regex(/^[a-zA-Z0-9:-]+$/).default('en-US-Tiana:DragonHDFlashLatestNeural'),
   STORE: z.enum(['sqlite', 'cosmos']).default('sqlite'),
   COSMOS_ENDPOINT: z.string().url().optional(),
   COSMOS_DATABASE: z.string().default('botdesk'),
@@ -176,6 +185,12 @@ export interface HubConfig {
   modelMode: 'foundry' | 'scripted';
   foundryEndpoint?: string;
   foundryDeployment: string;
+  liveChat: { enabled: boolean; endpoint?: string; deployment: string; voice: string };
+  chat: {
+    enabled: boolean;
+    deployment: string;
+    speech: { region?: string; resourceId?: string; voice: string };
+  };
   store: 'sqlite' | 'cosmos';
   cosmosEndpoint?: string;
   cosmosDatabase: string;
@@ -292,6 +307,15 @@ export function loadConfig(
   // Deployments often pass empty strings for settings that do not apply; treat them as absent.
   const env = Object.fromEntries(Object.entries(rawEnv).filter(([, value]) => value !== undefined && value.trim() !== ''));
   const e = EnvSchema.parse(env);
+  if (isTrue(e.LIVE_CHAT_ENABLED) && (!e.LIVE_CHAT_ENDPOINT || !e.FOUNDRY_ENDPOINT || !isTrue(e.FAST_CHAT_ENABLED))) {
+    throw new Error('LIVE_CHAT requires LIVE_CHAT_ENDPOINT, FOUNDRY_ENDPOINT, and FAST_CHAT_ENABLED.');
+  }
+  if (e.LIVE_CHAT_ENDPOINT) {
+    const url = new URL(e.LIVE_CHAT_ENDPOINT);
+    if (url.protocol !== 'https:' || !url.hostname.endsWith('.openai.azure.com') || url.username || url.password || url.search || url.hash || url.pathname !== '/') {
+      throw new Error('LIVE_CHAT_ENDPOINT must be an HTTPS Azure OpenAI resource root.');
+    }
+  }
   const modelMode = e.MODEL_MODE ?? (e.FOUNDRY_ENDPOINT ? 'foundry' : 'scripted');
   // Test mode without an explicit home gets a private temp directory (created lazily, removed on close).
   const home =
@@ -306,6 +330,16 @@ export function loadConfig(
     modelMode,
     foundryEndpoint: e.FOUNDRY_ENDPOINT,
     foundryDeployment: e.FOUNDRY_DEPLOYMENT,
+    liveChat: { enabled: isTrue(e.LIVE_CHAT_ENABLED), endpoint: e.LIVE_CHAT_ENDPOINT, deployment: e.LIVE_CHAT_DEPLOYMENT, voice: e.LIVE_CHAT_VOICE },
+    chat: {
+      enabled: isTrue(e.FAST_CHAT_ENABLED),
+      deployment: e.FAST_CHAT_DEPLOYMENT,
+      speech: {
+        ...(e.SPEECH_REGION ? { region: e.SPEECH_REGION } : {}),
+        ...(e.SPEECH_RESOURCE_ID ? { resourceId: e.SPEECH_RESOURCE_ID } : {}),
+        voice: e.SPEECH_VOICE,
+      },
+    },
     store: e.STORE,
     cosmosEndpoint: e.COSMOS_ENDPOINT,
     cosmosDatabase: e.COSMOS_DATABASE,

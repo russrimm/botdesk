@@ -12,6 +12,7 @@ const FALLBACK_TEXT =
 export class ModelProvider {
   #scripted = ModelProvider.#newScripted();
   #foundry: FoundryResponsesClient | undefined;
+  #fast: FoundryResponsesClient | undefined;
 
   constructor(private readonly hub: HubContext) {}
 
@@ -46,6 +47,20 @@ export class ModelProvider {
     }
     this.#foundry ??= new FoundryResponsesClient({ endpoint: foundryEndpoint, deployment: foundryDeployment });
     return this.#foundry;
+  }
+
+  fastClient(): ModelClient {
+    const config = this.hub.config;
+    if (!config.chat.enabled || config.modelMode !== 'foundry' || !config.foundryEndpoint) {
+      throw new BotdeskError('model_error', 'Fast chat is not configured on this hub.', 503);
+    }
+    this.#fast ??= new FoundryResponsesClient({
+      endpoint: config.foundryEndpoint,
+      deployment: config.chat.deployment,
+      timeoutMs: 45_000,
+      maxRetries: 0,
+    });
+    return this.#fast;
   }
 
   /** The shared Foundry client, or undefined in scripted mode (other features reuse it for cheap one-shot calls). */

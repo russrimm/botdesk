@@ -33,6 +33,8 @@ interface MessageViewProps {
   pending?: PendingSend;
   replyTo?: { id: string; name: string; snippet: string };
   onReply: (message: Message) => void;
+  speech?: ReactNode;
+  onRetry?: (messageId: string) => Promise<void>;
 }
 
 const ORIGIN_LABEL: Partial<Record<Message['origin'], string>> = {
@@ -51,7 +53,7 @@ export function replySnippet(message: Message): string {
   return snippetOf(message);
 }
 
-export function MessageView({ message, author, showHeader, pending, replyTo, onReply }: MessageViewProps) {
+export function MessageView({ message, author, showHeader, pending, replyTo, onReply, speech, onRetry }: MessageViewProps) {
   const actions = useActions();
   const toast = useToast();
   const me = useSelector((s) => s.me?.user.id);
@@ -119,11 +121,12 @@ export function MessageView({ message, author, showHeader, pending, replyTo, onR
             <PartView key={i} part={part} message={message} own={own} />
           ))}
         </div>
+        {speech}
         {pending?.state === 'sending' ? <p className="msg__state">Sending…</p> : null}
         {pending?.state === 'failed' ? (
           <p className="msg__state msg__state--failed" role="alert">
             Couldn’t send. {pending.error}{' '}
-            <Button size="sm" variant="ghost" onClick={() => void actions.retrySend(message.id)}>
+            <Button size="sm" variant="ghost" onClick={() => void (onRetry ?? actions.retrySend)(message.id)}>
               Retry
             </Button>
             <Button size="sm" variant="ghost" onClick={() => actions.discardFailed(message.id)}>

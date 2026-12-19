@@ -4,6 +4,22 @@ import { loadConfig } from './config';
 import { startHub, type RunningHub } from './start';
 
 describe('configuration', () => {
+  it('enables fast chat explicitly and validates the optional keyless speech resource', () => {
+    expect(loadConfig({}, { testMode: true }).chat).toMatchObject({ enabled: false });
+    const config = loadConfig({
+      FAST_CHAT_ENABLED: 'true',
+      SPEECH_REGION: 'eastus',
+      SPEECH_RESOURCE_ID: '/subscriptions/test/resourceGroups/test/providers/Microsoft.CognitiveServices/accounts/speech-test',
+    }, { testMode: true });
+    expect(config.chat).toMatchObject({
+      enabled: true,
+      deployment: 'gpt-5.4-mini',
+      speech: { region: 'eastus', voice: 'en-US-Tiana:DragonHDFlashLatestNeural' },
+    });
+    expect(() => loadConfig({ SPEECH_REGION: 'eastus/evil' }, { testMode: true })).toThrow();
+    expect(() => loadConfig({ SPEECH_RESOURCE_ID: 'not-an-arm-id' }, { testMode: true })).toThrow();
+  });
+
   it('listens on this machine only under dev auth, and everywhere under Entra, unless HOST says otherwise', () => {
     expect(loadConfig({}, { testMode: true }).host).toBe('127.0.0.1');
     expect(loadConfig({ AUTH_MODE: 'dev' }, { testMode: true }).host).toBe('127.0.0.1');

@@ -115,9 +115,16 @@ export function conversationRoutes(): RouteTable {
     'POST /api/bots/:botId/messages': {
       body: SendMessageSchema,
       bodyLimit: MESSAGE_BODY_LIMIT,
-      handler: async ({ hub, user, params, body }) => {
+      handler: async ({ hub, user, params, body, req }) => {
         const s = core(hub);
         const bot = await s.bots.require(user.id, params['botId'] as string);
+        const { chatMode } = z.object({ chatMode: z.enum(['fast', 'agent']).optional() }).parse(req.body);
+        if (chatMode === 'fast') {
+          if (!hub.config.chat.enabled || hub.config.modelMode !== 'foundry' || !hub.config.foundryEndpoint) {
+            throw new BotdeskError('model_error', 'Fast chat is not configured on this hub.', 503);
+          }
+          if (body.attachments?.length) throw new BotdeskError('bad_request', 'Use Computer agent for attachments.', 400);
+        }
         const conversationId = await s.conversations.botConversationId(user.id, bot.id);
         await checkReplyTo(hub, user.id, conversationId, body.replyToId);
         const prepared = await prepareMessage(hub, user.id, body);
@@ -141,6 +148,7 @@ export function conversationRoutes(): RouteTable {
             background: false,
             conversationId,
             triggerMessageId: message.id,
+            ...(chatMode ? { chatMode } : {}),
             ...(prepared.attachments.length ? { attachments: prepared.attachments } : {}),
           })
           .catch((error: unknown) => hub.log.warn({ err: errorText(error), botId: bot.id }, 'could not start a run'));
