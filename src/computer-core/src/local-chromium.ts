@@ -136,6 +136,15 @@ const MUTATING_ACTIONS = new Set<ComputerAction['type']>(['click', 'double_click
 
 const noop = (): void => undefined;
 
+/** A missing Playwright package is a setup problem: say how to fix it instead of showing an internal file path. */
+export function launchFailureMessage(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (code === 'ERR_MODULE_NOT_FOUND' && /package ['"]playwright(-core)?['"]/.test(describeError(error))) {
+    return 'Playwright is not installed where the hub can load it. Run "npm ci" in the BotDesk folder and restart the hub.';
+  }
+  return describeError(error);
+}
+
 async function safeTitle(page: Page): Promise<string> {
   try {
     return await Promise.race([page.title(), sleep(800).then(() => '')]);
@@ -261,7 +270,7 @@ export class LocalChromiumComputer implements Computer {
       this.detail = undefined;
       this.setState('running');
     } catch (error) {
-      const message = describeError(error);
+      const message = launchFailureMessage(error);
       this.context = null; // so the close handler below ignores the half-started browser
       if (launched) await withTimeout(launched.close(), 10_000, 'Closing the browser timed out.').catch(noop);
       this.setState('error', message);

@@ -11,7 +11,7 @@ import { Composer, getSpeechRecognition } from './Composer';
 
 const KEY = botKey(scout.id);
 
-function setup(extra: { replyTo?: { id: string; name: string; snippet: string } | null; inGroup?: boolean } = {}) {
+function setup(extra: { replyTo?: { id: string; name: string; snippet: string } | null; inGroup?: boolean; attachmentsAllowed?: boolean } = {}) {
   const onSend = vi.fn();
   const onCancelReply = vi.fn();
   const view = renderApp(
@@ -22,6 +22,7 @@ function setup(extra: { replyTo?: { id: string; name: string; snippet: string } 
       replyTo={extra.replyTo ?? null}
       onCancelReply={onCancelReply}
       onSend={onSend}
+      attachmentsAllowed={extra.attachmentsAllowed ?? true}
     />,
     { state: { bots: byId([scout, ledger]), groups: byId([group()]) } },
   );
@@ -240,6 +241,10 @@ describe('Composer mentions', () => {
 });
 
 describe('Composer hint', () => {
+  it('does not offer file attachments while they are blocked', () => {
+    const { container } = setup({ attachmentsAllowed: false });
+    expect(container.querySelector('.composer__hint--keys')?.textContent).toBe('@ to mention a Bot');
+  });
   it('teaches Enter to send and Ctrl+Enter (⌘ on a Mac) for a new line once there is text', async () => {
     const user = userEvent.setup();
     const { box, container } = setup();
@@ -305,6 +310,80 @@ describe('Composer attachments', () => {
 });
 
 describe('Composer dictation', () => {
+  function installRecognition(failure?: 'constructor' | 'start') {
+    const instances: FakeRecognition[] = [];
+    class FakeRecognition {
+      lang = '';
+      continuous = false;
+      interimResults = false;
+      onresult = null;
+      onerror: ((event: { error: string }) => void) | null = null;
+      onend: (() => void) | null = null;
+      constructor() {
+        if (failure === 'constructor') throw new DOMException('Unavailable', 'NotSupportedError');
+        instances.push(this);
+      }
+      start() {
+        if (failure === 'start') throw new DOMException('Denied', 'NotAllowedError');
+      }
+      stop() {}
+    }
+    Object.defineProperty(window, 'SpeechRecognition', { configurable: true, writable: true, value: FakeRecognition });
+    return instances;
+  }
+
+  it.each([
+    ['not-allowed', /permission|privacy/i],
+    ['audio-capture', /input device|redirection/i],
+    ['network', /network|connection/i],
+    ['service-not-allowed', /speech.*service/i],
+    ['language-not-supported', /language/i],
+    ['unexpected-service-error', /speech recognition failed/i],
+  ])('preserves %s with relevant guidance and permits another attempt', async (error, guidance) => {
+    const instances = installRecognition();
+    const user = userEvent.setup();
+    const { box } = setup();
+    await user.type(box, 'Keep my draft');
+    await user.click(screen.getByRole('button', { name: 'Dictate' }));
+    act(() => instances[0]?.onerror?.({ error }));
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain(error);
+    expect(alert.textContent).toMatch(guidance);
+    if (error === 'network' || error === 'service-not-allowed' || error === 'language-not-supported') {
+      expect(alert.textContent).not.toMatch(/check microphone access/i);
+    }
+    expect(box.value).toBe('Keep my draft');
+    expect(screen.queryByRole('button', { name: 'Stop dictation' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Dictate' }));
+    expect(screen.getByRole('button', { name: 'Stop dictation' })).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toMatch(/Listening/);
+  });
+
+  it.each(['aborted', 'no-speech'])('ends quietly for %s', async (error) => {
+    const instances = installRecognition();
+    const user = userEvent.setup();
+    setup();
+    await user.click(screen.getByRole('button', { name: 'Dictate' }));
+    act(() => instances[0]?.onerror?.({ error }));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Dictate' })).toBeTruthy();
+  });
+
+  it.each([
+    ['constructor', 'NotSupportedError', /speech.*service/i],
+    ['start', 'NotAllowedError', /permission|privacy/i],
+  ] as const)('reports synchronous %s failure without leaving dictation active', async (failure, code, guidance) => {
+    installRecognition(failure);
+    const user = userEvent.setup();
+    setup();
+    await user.click(screen.getByRole('button', { name: 'Dictate' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain(code);
+    expect(alert.textContent).toMatch(guidance);
+    expect(screen.getByRole('button', { name: 'Dictate' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Stop dictation' })).toBeNull();
+  });
+
   it('hides the dictation button when the browser has no Web Speech API', () => {
     setup();
     expect(screen.queryByRole('button', { name: /Dictate|Stop dictation/ })).toBeNull();

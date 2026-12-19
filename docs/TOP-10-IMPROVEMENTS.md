@@ -3,10 +3,10 @@
 
 The 10 highest-value, lowest-risk changes for this project, kept at 10 over time. Maintained with the `top-10-improvements` skill.
 
-- **Last refreshed:** 2026-12-08
-- **Reviewed at commit:** `8cde564`
+- **Last refreshed:** 2026-12-18
+- **Reviewed at commit:** `ec69f49`
 - **Active findings:** 10 of 10
-- **Completed to date:** 0
+- **Completed to date:** 1
 - **Keep-alive:** none
 
 ## How this list is maintained
@@ -21,31 +21,22 @@ The 10 highest-value, lowest-risk changes for this project, kept at 10 over time
 
 | Rank | ID | Category | Finding | Impact | Risk | Effort | Status |
 |---:|---|---|---|---:|---|---|---|
-| 1 | T10-009 | Reliability | Create each user once when the first requests arrive together | 5 | Low | S | Open |
-| 2 | T10-001 | Security | Reject cross-site browser requests to the API and sockets | 4 | Low | S | Open |
-| 3 | T10-008 | Reliability | Make web_search fail loudly when DuckDuckGo blocks it | 4 | Low | S | Open |
-| 4 | T10-013 | Security | Allow only https, other-origin URLs in the live-view iframe | 3 | Low | S | Open |
-| 5 | T10-002 | Reliability | Contain React render errors with an error boundary | 3 | Low | S | Open |
-| 6 | T10-006 | Usability | Move toasts off the message composer | 3 | Low | S | Open |
-| 7 | T10-010 | Testing | Boot the production hub bundle in the full CI run | 3 | Low | S | Open |
-| 8 | T10-004 | Observability | Surface blob and file read errors instead of reporting a missing file | 3 | Low | S | Open |
-| 9 | T10-007 | Observability | Log Microsoft Graph mail poll failures | 3 | Low | S | Open |
-| 10 | T10-005 | Dependencies | Add Dependabot with grouped weekly updates | 3 | Low | S | Open |
+| 1 | T10-001 | Security | Reject cross-site browser requests to the API and sockets | 4 | Low | S | Open |
+| 2 | T10-008 | Reliability | Make web_search fail loudly when DuckDuckGo blocks it | 4 | Low | S | Open |
+| 3 | T10-013 | Security | Allow only https, other-origin URLs in the live-view iframe | 3 | Low | S | Open |
+| 4 | T10-002 | Reliability | Contain React render errors with an error boundary | 3 | Low | S | Open |
+| 5 | T10-006 | Usability | Move toasts off the message composer | 3 | Low | S | Open |
+| 6 | T10-010 | Testing | Boot the production hub bundle in the full CI run | 3 | Low | S | Open |
+| 7 | T10-004 | Observability | Surface blob and file read errors instead of reporting a missing file | 3 | Low | S | Open |
+| 8 | T10-007 | Observability | Log Microsoft Graph mail poll failures | 3 | Low | S | Open |
+| 9 | T10-005 | Dependencies | Add Dependabot with grouped weekly updates | 3 | Low | S | Open |
+| 10 | T10-011 | Documentation | Correct stale CI, aca-sandbox and manifest status claims | 3 | Low | S | Open |
 
 ## Finding details
 
-### T10-009 — Create each user once when the first requests arrive together
-- **Category:** Reliability · **Impact:** 5 · **Risk:** Low · **Effort:** S
-- **Evidence:** `src/hub/src/repos/users.ts:20-37`: `ensureUser` fills its cache only after the store answers and has no in-flight guard. `src/web/src/app/App.tsx:93-96` starts `/api/me` and the `/ws` upgrade together. With a 20 ms store, two concurrent calls created two user documents.
-- **Why it matters:** On Cosmos DB the first sign-in can store two users for one person. After the next restart or deploy the hub picks the earliest, so Bots and vault items made under the other look gone, or the live socket listens under a user that never gets events.
-- **Proposed change:** Keep a map of in-flight `ensureUser` promises per external ID, share the result between callers and clear the entry when it settles. Add `src/hub/src/repos/users.test.ts` with a delayed store and two concurrent calls.
-- **Risk & rollback:** A single caller behaves exactly as before and SQLite is synchronous, so no legitimate flow depends on duplicate users. Nobody has signed in on Azure yet, so there is nothing to clean up. Revert one file.
-- **Verify:** Run `npx vitest run src/hub/src/repos`: the new test fails before the change (two IDs, two documents) and passes after (one of each). After the first Azure sign-in, query Cosmos for your object ID and expect one user.
-- **Added:** 2026-12-08
-
 ### T10-001 — Reject cross-site browser requests to the API and sockets
 - **Category:** Security · **Impact:** 4 · **Risk:** Low · **Effort:** S
-- **Evidence:** `src/hub/src/server.ts:32` accepts any socket origin in dev mode and `:70-87` has no cross-site check. `src/hub/src/routes/computer.ts:15-27` has body-less POSTs, and `src/hub/src/services/computers/manager.ts:231` deletes the browser profile on reset. A test hub accepted a cross-site POST and socket.
+- **Evidence:** `src/hub/src/server.ts:34` accepts any socket origin in dev mode and `:79-95` has no cross-site check. `src/hub/src/routes/computer.ts:15-27` has body-less POSTs, and `src/hub/src/services/computers/manager.ts:231` deletes the browser profile on reset. The original test hub accepted a cross-site POST and socket.
 - **Why it matters:** Any web page open in the same browser can restart or reset the Bot's computer (dropping its saved sign-ins) with a simple cross-site POST, and can attach to the realtime socket. Browser local-network protections may block some of this (inferred).
 - **Proposed change:** Add an `onRequest` check that refuses requests with `Sec-Fetch-Site: cross-site` (except `/hooks/`), and in dev mode accept socket origins only from the request host or loopback names. Add tests to `src/hub/src/server.test.ts`.
 - **Risk & rollback:** The PWA is same-origin, curl and Playwright's request client send no `Sec-Fetch-Site`, the Vite server on loopback stays allowed, and the hub sets no CORS headers, so no legitimate cross-site client exists. Revert one hook.
@@ -63,7 +54,7 @@ The 10 highest-value, lowest-risk changes for this project, kept at 10 over time
 
 ### T10-013 — Allow only https, other-origin URLs in the live-view iframe
 - **Category:** Security · **Impact:** 3 · **Risk:** Low · **Effort:** S
-- **Evidence:** `src/web/src/components/computer/ComputerPanel.tsx:42-46` renders the backend's URL in an iframe that allows scripts and same-origin. `src/hub/src/services/computers/manager.ts:187-188` forwards it unchanged, and `src/computer-core/src/backends/w365/session-api.ts:83` accepts any string.
+- **Evidence:** `src/web/src/components/computer/ComputerPanel.tsx:42-49` renders the backend's URL in an iframe that allows scripts and same-origin. `src/hub/src/services/computers/manager.ts:187-188` forwards it unchanged, and `src/computer-core/src/backends/w365/session-api.ts:83` accepts any string.
 - **Why it matters:** A `javascript:` or same-origin URL from a faulty or hostile backend response would run with the hub's own origin and session. The Playwright parser limits schemes (`src/computer-core/src/backends/foundry-browser/results.ts:95`); the Windows 365 path does not.
 - **Proposed change:** Before rendering, parse the URL and show "Live view unavailable" unless it is https (or http when the app itself runs on http) and its origin differs from the app's. Add cases to `src/web/src/components/computer/ComputerPanel.test.tsx`.
 - **Risk & rollback:** Real vendor viewers are https on other origins, and mock URLs only use http when the app does. No legitimate flow embeds the hub itself, which `X-Frame-Options: DENY` already blocks. Revert one component.
@@ -81,7 +72,7 @@ The 10 highest-value, lowest-risk changes for this project, kept at 10 over time
 
 ### T10-006 — Move toasts off the message composer
 - **Category:** Usability · **Impact:** 3 · **Risk:** Low · **Effort:** S
-- **Evidence:** `src/web/src/styles/ui.css:761-767` pins toasts to the bottom center and `src/web/src/styles/shell.css:505-507` keeps them 12 px above the phone tab bar. Measured on a 390 px viewport, the toast box sat inside the composer box; on desktop a long error toast covers most of it, including Send.
+- **Evidence:** `src/web/src/styles/ui.css:766-773` pins toasts to the bottom center and `src/web/src/styles/shell.css:505-507` keeps them 12 px above the phone tab bar. The original 390 px viewport measurement placed the toast inside the composer box; long desktop error toasts cover Send.
 - **Why it matters:** After creating a Bot (toast "is ready. Say hello.") or after any error, a toast covers the message box for 5 to 8 seconds on the screen people use most.
 - **Proposed change:** Anchor `.toasts` to the top of the viewport (below the header, plus the safe-area inset) on every layout and drop the tab-bar offset in `shell.css`; keep the animation and live-region markup.
 - **Risk & rollback:** CSS only; no markup or behavior changes and no test asserts toast position. Nothing else sits top-center. Revert two rules.
@@ -124,15 +115,23 @@ The 10 highest-value, lowest-risk changes for this project, kept at 10 over time
 - **Verify:** After merging, the Dependabot tab lists both ecosystems without errors and the first run opens at most the configured number of grouped pull requests. Check that any lockfile change keeps public registry URLs (`docs/INFRA.md`, lockfile note).
 - **Added:** 2026-12-08
 
+### T10-011 — Correct stale CI, aca-sandbox and manifest status claims
+- **Category:** Documentation · **Impact:** 3 · **Risk:** Low · **Effort:** S
+- **Evidence:** `docs/ROADMAP.md:15` claims full CI runs on every push, contrary to `.github/workflows/ci.yml:38-45`. `README.md:63` labels aca-sandbox fake-only although `docs/INFRA.md:700` records backend live checks. `docs/INFRA.md:699` suggests a missing manifest credential option already present in `src/web/pwa.config.ts:35`.
+- **Why it matters:** Conflicting validation claims cause unnecessary setup work and hide which Azure paths remain unvalidated.
+- **Proposed change:** Reconcile these three documentation claims with the workflow, live-check record, and manifest configuration. Keep backend-only verification distinct from the still-unvalidated deployed hub path.
+- **Risk & rollback:** Documentation only, across three files; no runtime, contracts, or deployment behavior changes. Revert the prose.
+- **Verify:** Compare the corrected claims with `.github/workflows/ci.yml:38-45`, `src/web/pwa.config.ts:35`, and the backend-versus-hub distinction in `docs/INFRA.md:700`.
+- **Added:** 2026-12-17
+
 ## Backlog
 
 Qualifying candidates waiting for a slot (at most 10). Re-verify the evidence before promoting one.
 
 | ID | Category | Candidate | Impact | Risk | Effort | Evidence |
 |---|---|---|---:|---|---|---|
-| T10-011 | Documentation | Correct the CI, aca-sandbox and manifest status claims in ROADMAP, README and INFRA | 3 | Low | S | `docs/ROADMAP.md:15`, `README.md:51`, `docs/INFRA.md:538`, `.github/workflows/ci.yml:38-45`, `src/web/pwa.config.ts:35` |
 | T10-012 | Performance | Compress the PWA assets and JSON responses (a test hub sent the 462,853-byte bundle uncompressed to a gzip client) | 3 | Low | M | `src/hub/src/server.ts:119-126`, `src/hub/package.json:15-30` |
-| T10-003 | Observability | Name Application Insights requests by route (they carry only the HTTP method today) | 3 | Low | M | `src/hub/src/telemetry/index.ts:46-47`, `docs/ROADMAP.md:24`, `docs/INFRA.md:550` |
+| T10-003 | Observability | Name Application Insights requests by route (the last recorded live check carried only the HTTP method) | 3 | Low | M | `src/hub/src/server.ts:53`, `docs/ROADMAP.md:24`, `docs/INFRA.md:712` |
 
 ## Needs a decision
 
@@ -140,13 +139,14 @@ High-impact observations that fail only the Risk test, so they are not in the To
 
 | ID | Category | Observation | Impact | Why it is not Low | Evidence |
 |---|---|---|---:|---|---|
-| T10-014 | Security | Sign-in is open to every member of the home tenant, so anyone who finds the hub URL gets their own Bot, sandbox and model spend on your subscription | 4 | Changes who may sign in; needs a group choice and an Entra admin step, and locks out anyone outside it | `scripts/postprovision.ps1:280`, `infra/modules/hub-app.bicep:240`, `docs/INFRA.md:499` |
-| T10-015 | Security | The dev hub never checks the Host header, so a DNS-rebinding page could read the API as the dev user even after the cross-site guard in T10-001 | 4 | A loopback-only Host rule breaks dev tunnels and custom host names; it needs an opt-in allow-list setting | `src/hub/src/server.ts:70-87`, `src/hub/src/config.ts:182`, `src/hub/src/auth.ts:43-48` |
+| T10-014 | Security | Sign-in is open to every member of the home tenant, so anyone who finds the hub URL gets their own Bot, sandbox and model spend on your subscription | 4 | Changes who may sign in; needs a group choice and an Entra admin step, and locks out anyone outside it | `scripts/postprovision.ps1:280`, `infra/modules/hub-app.bicep:243`, `docs/INFRA.md:182` |
+| T10-015 | Security | The dev hub never checks the Host header, so a DNS-rebinding page could read the API as the dev user even after the cross-site guard in T10-001 | 4 | A loopback-only Host rule breaks dev tunnels and custom host names; it needs an opt-in allow-list setting | `src/hub/src/server.ts:79-95`, `src/hub/src/config.ts:328`, `src/hub/src/auth.ts:43-48` |
 | T10-016 | Reliability | A Key Vault key rotation would make sealed vault items and saved computer state unreadable after the next start: the client is pinned to the version found at startup and the blob's key ID is never used to unwrap (inferred, not run against a rotated key) | 4 | Needs a key-provider interface change across crypto, the Key Vault provider and tests (more than 3 files) and a rotation test against a real vault | `src/hub/src/security/keyvault-provider.ts:21-31`, `src/hub/src/security/crypto.ts:9,56,61` |
-| T10-017 | Cost | Nothing sums or caps spend: token totals are stored per run but never shown, routines may start 300 runs an hour, and screenshots go to the model at original detail | 4 | New limits would refuse runs and need decisions on thresholds and prices; a reporting-only first step could become a new finding | `src/hub/src/services/runs/service.ts:446`, `src/shared/src/limits.ts:16-17`, `src/agent/src/config.ts:86-99` |
-| T10-018 | Security | In entra mode the hub accepts the X-MS-CLIENT-PRINCIPAL headers from any caller, so it is safe only while Container Apps authentication sets them; the skip flags call the no-auth state fail-closed, but a request that carries the header is accepted | 4 | A fix needs token validation or a private ingress plus a rollout, or a reliable way to detect missing authentication at startup | `src/hub/src/auth.ts:51-69`, `src/hub/src/server.test.ts:73`, `scripts/postprovision.ps1:24,240` |
+| T10-017 | Cost | General agent/chat spend has no aggregate display or dollar cap. Token totals are stored per run; routines may start 300 runs an hour. Phone calls have separate caps; synthesis has rate limits. Native voice has duration/concurrency limits, not a dollar cap | 4 | New limits would refuse runs and need decisions on thresholds and prices; a reporting-only first step could become a new finding | `src/hub/src/services/runs/service.ts:471`, `src/shared/src/limits.ts:16-17`, `src/hub/src/routes/speech.ts:29-33`, `src/hub/src/services/liveChat.ts:71,93-94` |
+| T10-018 | Security | In entra mode the hub accepts the X-MS-CLIENT-PRINCIPAL headers from any caller, so it is safe only while Container Apps authentication sets them; the skip flags call the no-auth state fail-closed, but a request that carries the header is accepted | 4 | A fix needs token validation or a private ingress plus a rollout, or a reliable way to detect missing authentication at startup | `src/hub/src/auth.ts:51-69`, `src/hub/src/server.test.ts:92`, `scripts/postprovision.ps1:24,240` |
 
 ## Archive
 
 | ID | Category | Finding | Outcome | Date | Reference / reason |
 |---|---|---|---|---|---|
+| T10-009 | Reliability | Create each user once when the first requests arrive together | Done | 2026-12-17 | `b2bab9e` (#15); in-flight guard verified at `src/hub/src/repos/users.ts:24-42` |

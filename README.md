@@ -44,6 +44,14 @@ A guided walkthrough with the bundled demo site (sign-in + one-time code + an ap
 
 Use **Maximize computer** in the Computer panel to fill the screen while watching or taking control. The live view and take-control controls stay together; choose **Restore computer** or press **Esc** to return to the panel. This requires a browser that supports fullscreen.
 
+### Fast chat with Dragon HD Flash speech
+
+Optional **Fast chat** answers conversational text with a separate `gpt-5.4-mini` deployment on your Foundry endpoint, without tools or computer access. **Computer agent** keeps the existing `FOUNDRY_DEPLOYMENT` and its tools. Enable `FAST_CHAT_ENABLED=true`; `.env.example` lists the deployment and Speech settings.
+
+For AI-generated spoken replies, configure an Azure Speech resource in a region supporting your selected voice, with `SPEECH_REGION` and `SPEECH_RESOURCE_ID`. The default is **Tiana Dragon HD Flash** (`en-US-Tiana:DragonHDFlashLatestNeural`); grant the hub identity **Cognitive Services Speech User** on that resource. Azure credentials stay on the hub. See [the runbook](docs/RUNBOOK.md#fast-chat-and-spoken-replies) for limits and troubleshooting.
+
+Fast chat is selected initially when enabled. **Speak fast replies** automatically reads only new Fast chat replies sent from that tab; uncheck it to mute, or use **Stop speech**, **Read aloud**, and **Play reply**. Text remains available if speech fails. Audio starts after the short text reply and synthesis complete, not as a real-time speech stream. Browser autoplay rules may require **Play reply**. Both model use and Speech synthesis are billable; this feature does not impose a dollar spend cap.
+
 ## Where a Bot's computer can live
 
 One `Computer` interface, six backends. Set `COMPUTER_BACKEND` (or switch in the UI).

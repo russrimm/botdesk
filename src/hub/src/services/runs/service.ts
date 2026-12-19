@@ -30,6 +30,7 @@ import type { NotificationsServiceImpl } from '../notifications';
 import { SERVICE_KEYS, type AuditService, type RunHandle, type RunOutcome, type RunRequest, type RunService } from '../types';
 import { messagesToTurns } from './history';
 import type { ModelProvider } from './model';
+import { fastChatReply } from './fast-chat';
 
 export const RUNS_COLLECTION = 'runs';
 const RETENTION_SECONDS = 30 * 24 * 3600;
@@ -324,6 +325,30 @@ export class RunServiceImpl implements RunService {
       await this.#save(record);
       if (run.controller.signal.aborted) {
         outcome = { status: 'cancelled', summary: 'Stopped before it started.' };
+        return;
+      }
+      if (request.chatMode === 'fast') {
+        await this.deps.bots.setRunStatus(request.userId, bot.id, 'thinking');
+        const started = Date.now();
+        const reply = await fastChatReply(this.deps.models.fastClient(), {
+          name: bot.name,
+          input: request.input,
+          history: await this.#history(run, bot),
+          signal: run.controller.signal,
+        });
+        run.controller.signal.throwIfAborted();
+        const parts = [{ type: 'text' as const, text: reply.text }];
+        const message = await this.deps.conversations.appendMessage({
+          userId: request.userId, conversationId: run.conversationId,
+          authorKind: 'bot', authorId: bot.id, origin: 'user', parts,
+          ...(request.triggerMessageId ? { replyToId: request.triggerMessageId } : {}),
+        });
+        result = {
+          status: 'completed', text: reply.text, parts, messageId: message.id,
+          steps: 1, toolCalls: 0, denied: [], durationMs: Date.now() - started,
+          usage: { modelCalls: 1, inputTokens: reply.response.usage?.input_tokens ?? 0, outputTokens: reply.response.usage?.output_tokens ?? 0 },
+        };
+        outcome = toOutcome(result);
         return;
       }
       const runtime = new BotRuntime({

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { reply } from '@botdesk/agent';
+import { reply, ScriptedModel } from '@botdesk/agent';
 import type { AppNotification, Message, Paged, ServerEvent } from '@botdesk/shared';
 import { createTestHub, waitFor, type TestHub } from '../test-harness';
 
@@ -22,6 +22,34 @@ describe('chat: messages, runs, stop and redirect', () => {
 
   const messages = async (botId: string, query = ''): Promise<Paged<Message>> =>
     (await th.api<Paged<Message>>('GET', `/api/bots/${botId}/messages${query}`)).json;
+
+  it('runs explicit fast chat without tools and keeps contextual replies tied to their trigger', async () => {
+    th.hub.config.chat.enabled = true;
+    th.hub.config.foundryEndpoint = 'https://foundry.example.test';
+    th.hub.config.modelMode = 'foundry';
+    const mini = new ScriptedModel();
+    mini.enqueue(reply.text('Hello Sam.'), reply.text('Your name is Sam.'));
+    Object.assign(th.s.models, { fastClient: () => mini });
+    const bot = await th.createBot('Ada');
+    const first = await th.api('POST', `/api/bots/${bot.id}/messages`, { text: 'I am Sam.', chatMode: 'fast' });
+    await th.idle();
+    await th.api('POST', `/api/bots/${bot.id}/messages`, { text: 'What is my name?', chatMode: 'fast' });
+    await th.idle();
+    const page = await messages(bot.id);
+    expect(page.items[1]).toMatchObject({ authorKind: 'bot', replyToId: first.json.message.id });
+    expect(textOf(page.items[3] as Message)).toBe('Your name is Sam.');
+    expect(mini.requests).toHaveLength(2);
+    expect(mini.requests[0]?.tools ?? []).toHaveLength(0);
+    expect(JSON.stringify(mini.requests[1])).toContain('I am Sam.');
+    expect(JSON.stringify(mini.requests[1])).toContain('Hello Sam.');
+  });
+
+  it('rejects invalid or unavailable fast chat before storing messages', async () => {
+    const bot = await th.createBot('Ada');
+    expect((await th.api('POST', `/api/bots/${bot.id}/messages`, { text: 'Hi', chatMode: 'turbo' })).status).toBe(400);
+    expect((await th.api('POST', `/api/bots/${bot.id}/messages`, { text: 'Hi', chatMode: 'fast' })).status).toBe(503);
+    expect((await messages(bot.id)).items).toHaveLength(0);
+  });
 
   it('answers a message through the runtime: stored messages, events, bot status and the run record', async () => {
     const bot = await th.createBot('Ada');

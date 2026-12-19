@@ -17,6 +17,7 @@ import { Icon } from '../../ui/Icon';
 import { Menu } from '../../ui/overlay';
 import { Composer } from './Composer';
 import { MessageView, replySnippet, type MessageAuthor } from './MessageView';
+import { ChatControls, NativeChatControls, ChatExperienceProvider, ReadReplyButton, useChatExperience } from './ChatExperience';
 
 type Target = { kind: 'bot'; id: string } | { kind: 'group'; id: string };
 
@@ -48,13 +49,24 @@ export function buildRows(messages: Message[], now: number = Date.now()): Row[] 
 }
 
 const STARTERS = ['Find the best price for a standing desk', 'Summarize what’s new on example.com', 'Draft a short thank-you note to my team'];
+// Fast chat has no computer, so its ideas stay on questions and writing.
+const FAST_STARTERS = ['Explain how a heat pump works in two sentences', 'Give me three ideas for a team offsite', 'Draft a short thank-you note to my team'];
 
 export function ConversationView({ kind, id }: Target) {
+  return (
+    <ChatExperienceProvider key={`${kind}:${id}`} convKey={kind === 'bot' ? botKey(id) : groupKey(id)} enabled={kind === 'bot'} botId={kind === 'bot' ? id : undefined}>
+      <ConversationContent kind={kind} id={id} />
+    </ChatExperienceProvider>
+  );
+}
+
+function ConversationContent({ kind, id }: Target) {
   const key: ConvKey = kind === 'bot' ? botKey(id) : groupKey(id);
   const actions = useActions();
   const toast = useToast();
   const layout = useLayout();
   const openComputer = useOpenComputer();
+  const chat = useChatExperience();
 
   const bot = useSelector((s) => (kind === 'bot' ? s.bots[id] : undefined));
   const group = useSelector((s) => (kind === 'group' ? s.groups[id] : undefined));
@@ -248,7 +260,7 @@ export function ConversationView({ kind, id }: Target) {
                 {bot?.job ?? (group ? 'Mention a Bot with @ to ask it, or @everyone to ask them all.' : 'Ask for something and it will get to work.')}
               </p>
               <ul className="intro__starters" aria-label="Ideas to start with">
-                {STARTERS.map((text) => (
+                {(chat.mode === 'fast' ? FAST_STARTERS : STARTERS).map((text) => (
                   <li key={text}>
                     <button type="button" className="starter" onClick={() => actions.setComposerText(key, text)}>
                       {text}
@@ -281,6 +293,9 @@ export function ConversationView({ kind, id }: Target) {
                     : undefined
                 }
                 onReply={(m) => actions.setReplyTo(key, m.id)}
+                onRetry={chat.retry}
+                speech={kind === 'bot' && message.authorKind === 'bot' && message.origin !== 'system' && message.parts.some((part) => part.type === 'text' && part.text.trim())
+                  ? <ReadReplyButton messageId={message.id} /> : undefined}
               />
             </div>
           ))}
@@ -307,7 +322,10 @@ export function ConversationView({ kind, id }: Target) {
               size="sm"
               variant="danger"
               icon="stop"
-              onClick={() => actions.stopBot(bot.id).catch((error: unknown) => toast.show(friendlyError(error), { tone: 'error' }))}
+              onClick={() => {
+                chat.playback.stop();
+                void actions.stopBot(bot.id).catch((error: unknown) => toast.show(friendlyError(error), { tone: 'error' }));
+              }}
             >
               Stop now
             </Button>
@@ -322,16 +340,22 @@ export function ConversationView({ kind, id }: Target) {
             </Button>
           </div>
         ) : null}
+        {kind === 'bot' ? <ChatControls /> : null}
+        {kind === 'bot' ? <NativeChatControls /> : null}
         <Composer
           key={key}
           convKey={key}
           placeholder={bot ? `Message ${bot.name}` : group ? `Message ${group.name}` : 'Message'}
           mentionOptions={options}
           replyTo={replyInfo}
+          attachmentsAllowed={chat.mode !== 'fast'}
+          playback={chat.playback}
+          nativeVoiceActive={chat.nativeActive}
+          onSendAndWait={kind === 'bot' && chat.mode === 'fast' ? chat.sendAndWait : undefined}
           onCancelReply={() => actions.setReplyTo(key, null)}
           onSend={(request) => {
             stick.current = true;
-            void actions.sendMessage(key, request);
+            return chat.send(request);
           }}
         />
       </div>
