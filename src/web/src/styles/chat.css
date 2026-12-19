@@ -448,10 +448,40 @@
   gap: 8px;
 }
 
+.native-voice__toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.native-voice__contacts[hidden] {
+  display: none;
+}
+
 .native-voice__contacts {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
   gap: 8px;
+}
+
+@media (max-width: 600px) {
+  /* One scrollable row keeps the conversation visible while the list is open. */
+  .native-voice__contacts {
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(170px, 70%);
+    grid-template-columns: none;
+    overflow-x: auto;
+    padding-bottom: 4px;
+  }
 }
 
 .native-voice__contact {

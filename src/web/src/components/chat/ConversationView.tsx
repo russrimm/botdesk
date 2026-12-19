@@ -49,6 +49,8 @@ export function buildRows(messages: Message[], now: number = Date.now()): Row[] 
 }
 
 const STARTERS = ['Find the best price for a standing desk', 'Summarize what’s new on example.com', 'Draft a short thank-you note to my team'];
+// Fast chat has no computer, so its ideas stay on questions and writing.
+const FAST_STARTERS = ['Explain how a heat pump works in two sentences', 'Give me three ideas for a team offsite', 'Draft a short thank-you note to my team'];
 
 export function ConversationView({ kind, id }: Target) {
   return (
@@ -258,7 +260,7 @@ function ConversationContent({ kind, id }: Target) {
                 {bot?.job ?? (group ? 'Mention a Bot with @ to ask it, or @everyone to ask them all.' : 'Ask for something and it will get to work.')}
               </p>
               <ul className="intro__starters" aria-label="Ideas to start with">
-                {STARTERS.map((text) => (
+                {(chat.mode === 'fast' ? FAST_STARTERS : STARTERS).map((text) => (
                   <li key={text}>
                     <button type="button" className="starter" onClick={() => actions.setComposerText(key, text)}>
                       {text}
@@ -292,7 +294,7 @@ function ConversationContent({ kind, id }: Target) {
                 }
                 onReply={(m) => actions.setReplyTo(key, m.id)}
                 onRetry={chat.retry}
-                speech={kind === 'bot' && message.authorKind === 'bot' && message.parts.some((part) => part.type === 'text' && part.text.trim())
+                speech={kind === 'bot' && message.authorKind === 'bot' && message.origin !== 'system' && message.parts.some((part) => part.type === 'text' && part.text.trim())
                   ? <ReadReplyButton messageId={message.id} /> : undefined}
               />
             </div>

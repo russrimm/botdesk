@@ -226,6 +226,13 @@ describe('native live session ownership and lifecycle', () => {
     expect(deps.infer).toHaveBeenCalledTimes(1);
     expect(sent).toContainEqual(expect.objectContaining({ type: 'session.thinking.append', delegation_id: 'd2' }));
   });
+  it('removes a deleted bot\'s saved calls and closes its open call', async () => {
+    await start();
+    const removing = service.removeForBot('user', 'bot');
+    await vi.advanceTimersByTimeAsync(3000);
+    await removing;
+    expect(await service.list('user', 'bot')).toEqual([]);
+  });
   it('makes stop idempotent after confirmed remote closure', async () => {
     const result = await start();
     incoming({ type: 'session.closed', usage: { seconds: 1 }, reason: 'remote_hangup' });

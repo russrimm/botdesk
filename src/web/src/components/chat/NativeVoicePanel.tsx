@@ -40,28 +40,35 @@ export function NativeVoicePanel({ controller, capabilities, beforeStart }: {
   const active = state.status === 'active' || state.status === 'connecting';
   const personaName = (id: string | undefined): string | undefined => capabilities.personas.find((p) => p.id === id)?.name;
   const [called, setCalled] = useState<string>();
+  // Small screens start collapsed so the conversation keeps room; a person can open the list with one tap.
+  const roomy = (): boolean => typeof matchMedia !== 'function' || matchMedia('(min-width: 900px) and (min-height: 800px)').matches;
+  const [expanded, setExpanded] = useState(roomy);
   const clock = `${Math.floor(state.elapsed / 60)}:${String(state.elapsed % 60).padStart(2, '0')}`;
+  const showOptions = active || expanded;
   return <section className="native-voice" aria-label="Voice calls">
     {active ? <div className="native-voice__call" data-state={state.status}>
       <span className="native-voice__ring" aria-hidden="true" />
       <div role="status">{state.status === 'connecting' ? `Calling ${personaName(called) ?? 'voice'}…` : `On a call with ${personaName(called) ?? 'voice'} · ${clock}`}</div>
       <Button size="sm" variant="danger" onClick={() => controller.stop()}>{state.status === 'connecting' ? 'Cancel call' : 'End call'}</Button>
     </div> : <div className="native-voice__dial">
-      <strong>Place a voice call</strong>
-      <div className="native-voice__contacts">
-        {capabilities.personas.map((persona) => <button key={persona.id} type="button" className="native-voice__contact" aria-label={`Call ${persona.name}`} onClick={() => { setCalled(persona.id); beforeStart(persona.id); }}>
+      <button type="button" className="native-voice__toggle" aria-expanded={expanded} aria-controls="native-voice-contacts" onClick={() => setExpanded(!expanded)}>
+        <strong>Place a voice call</strong>
+        <span aria-hidden="true">{expanded ? '▾' : '▸'}</span>
+      </button>
+      <div id="native-voice-contacts" className="native-voice__contacts" hidden={!expanded}>
+        {capabilities.personas.map((persona) => <button key={persona.id} type="button" className="native-voice__contact" aria-label={`Call ${persona.name}`} onClick={() => { setCalled(persona.id); if (!roomy()) setExpanded(false); beforeStart(persona.id); }}>
           <span aria-hidden="true" className="native-voice__phone">☎</span>
           <span><strong>{persona.name}</strong><small>{persona.tagline}</small></span>
         </button>)}
       </div>
     </div>}
-    <p className="composer__hint">You're talking to an AI with an AI-generated voice. Interrupt any time. Headphones recommended. Call time, including silence, is billable; calls end after five minutes.</p>
+    {showOptions ? <p className="composer__hint">You're talking to an AI with an AI-generated voice. Interrupt any time. Headphones recommended. Call time, including silence, is billable; calls end after five minutes.</p> : null}
     {state.error ? <p role="alert" className="chat-controls__error">{state.error}</p> : null}
     {state.closure ? <p className="composer__hint">{state.closure}</p> : null}
     <Captions fragments={state.fragments} />
-    <p className="composer__hint">Live captions may overlap and are not completed chat messages.</p>
+    {showOptions || state.fragments.length ? <p className="composer__hint">Live captions may overlap and are not completed chat messages.</p> : null}
     {historyError ? <p className="chat-controls__error">{historyError}</p> : null}
-    {saved.length ? <details><summary>Saved calls</summary>{saved.map((session) => <details key={session.id}>
+    {showOptions && saved.length ? <details><summary>Saved calls</summary>{saved.map((session) => <details key={session.id}>
       <summary>{personaName(session.persona) ?? 'Call'} · {new Date(session.createdAt).toLocaleString()} — {session.confirmed ? 'closed' : 'final usage unconfirmed'}</summary>
       <Captions fragments={session.fragments} />
     </details>)}</details> : null}

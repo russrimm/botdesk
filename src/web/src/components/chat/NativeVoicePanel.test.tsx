@@ -13,6 +13,25 @@ describe('native voice disclosure and saved captions', () => {
       f('5', 'user', ' Okay', 50), f('6', 'user', ' thanks', 60),
     ]).map((l) => [l.speaker, l.text])).toEqual([['assistant', 'I can speak.'], ['user', 'Okay thanks']]);
   });
+  it('starts collapsed on a small screen and opens with one tap', () => {
+    const original = window.matchMedia;
+    window.matchMedia = ((query: string) => ({ matches: false, media: query })) as typeof window.matchMedia;
+    try {
+      const controller = new NativeVoiceController('bot');
+      render(<NativeVoicePanel controller={controller} capabilities={{
+        enabled: true, model: 'gpt-live-1.1', voice: 'marin', preview: true, maxDurationMs: 300_000,
+        personas: [{ id: 'assistant', name: 'Assistant', tagline: 'Friendly' }],
+      }} beforeStart={() => {}} />);
+      expect(screen.queryByRole('button', { name: /Call Assistant/ })).toBeNull();
+      expect(screen.queryByText(/billable/)).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: /Place a voice call/ }));
+      expect(screen.getByRole('button', { name: /Call Assistant/ })).toBeDefined();
+      expect(screen.getByText(/billable/)).toBeDefined();
+      controller.close();
+    } finally {
+      window.matchMedia = original;
+    }
+  });
   it('shows explicit Start and preview disclosure without starting microphone', () => {
     const controller = new NativeVoiceController('bot');
     const calls: string[] = [];

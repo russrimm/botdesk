@@ -96,7 +96,7 @@ export class NativeVoiceController {
     this.#started = Date.now(); this.#deadline = this.#started + 300_000;
     this.#update({ status: 'connecting', elapsed: 0, error: undefined, closure: undefined, fragments: [] });
     const fail = (message: string): void => { if (current()) { this.stop(); this.#update({ status: 'error', error: message }); } };
-    this.#setup = setTimeout(() => fail('Native voice connection timed out. Check microphone and network access.'), 20_000);
+    this.#setup = setTimeout(() => fail('Native voice connection timed out. Check microphone and network access.'), 35_000);
     try {
       const media = await this.deps.microphone(fail);
       if (!current()) { media.stop(); return; }
