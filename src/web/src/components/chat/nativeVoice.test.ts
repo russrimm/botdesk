@@ -98,7 +98,9 @@ describe('native microphone lifecycle', () => {
       close: () => { closed++; },
     });
     void controller.start();
-    await vi.advanceTimersByTimeAsync(35_000);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(controller.getSnapshot().status).toBe('connecting');
+    await vi.advanceTimersByTimeAsync(5_000);
     expect(controller.getSnapshot()).toMatchObject({ status: 'error' });
     expect(stopped).toBe(1);
     expect(closed).toBe(1);

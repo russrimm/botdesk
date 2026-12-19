@@ -121,6 +121,22 @@ describe('bots and memory', () => {
     expect(await th.s.memory.list((await th.user()).id, ada.id)).toEqual([]);
   });
 
+  it('also removes a deleted bot\'s approvals and saved voice sessions, and keeps other bots\' records', async () => {
+    const ada = await th.createBot('Ada');
+    const bob = await th.createBot('Bob');
+    const userId = (await th.user()).id;
+    const stamp = new Date().toISOString();
+    await th.hub.store.put('approvals', { id: 'apr_ada', userId, botId: ada.id, status: 'allowed', createdAt: stamp });
+    await th.hub.store.put('approvals', { id: 'apr_bob', userId, botId: bob.id, status: 'allowed', createdAt: stamp });
+    await th.hub.store.put('voice_sessions', { id: 'vs_ada', userId, botId: ada.id, status: 'closed', createdAt: stamp, fragments: [] });
+    await th.hub.store.put('voice_sessions', { id: 'vs_bob', userId, botId: bob.id, status: 'closed', createdAt: stamp, fragments: [] });
+    await th.api('DELETE', `/api/bots/${ada.id}`);
+    expect(await th.hub.store.get('approvals', 'apr_ada')).toBeUndefined();
+    expect(await th.hub.store.get('voice_sessions', 'vs_ada')).toBeUndefined();
+    expect(await th.hub.store.get('approvals', 'apr_bob')).toBeDefined();
+    expect(await th.hub.store.get('voice_sessions', 'vs_bob')).toBeDefined();
+  });
+
   it('keeps user-level and bot-level memory apart, validates text, and deletes entries', async () => {
     const ada = await th.createBot('Ada');
     const bob = await th.createBot('Bob');

@@ -85,6 +85,7 @@ describe('chat experience modes', () => {
     render(<StrictMode><ServicesProvider services={view.services}><ToastProvider>
       <ConversationView kind="bot" id={scout.id} />
     </ToastProvider></ServicesProvider></StrictMode>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice call' }));
     const start = await screen.findByRole('button', { name: 'Call Assistant' });
     fireEvent.change(screen.getByRole('textbox', { name: `Message ${scout.name}` }), { target: { value: 'Keep this draft' } });
     fireEvent.click(screen.getByRole('button', { name: 'Dictate' }));
@@ -94,7 +95,7 @@ describe('chat experience modes', () => {
     expect(screen.getByRole('button', { name: 'Dictate' }).hasAttribute('disabled')).toBe(true);
     expect(view.store.getState().ui.composer[`bot:${scout.id}`]).toBe('Keep this draft');
     fireEvent.change(screen.getByRole('combobox', { name: 'Chat mode' }), { target: { value: 'agent' } });
-    expect(screen.getByRole('button', { name: 'Call Assistant' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Voice call' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Dictate' }).hasAttribute('disabled')).toBe(false);
   });
   it('keeps Computer agent dictation one-shot because its replies do not carry a turn correlation', async () => {
@@ -129,6 +130,7 @@ describe('chat experience modes', () => {
       handlers: { 'POST /api/bots/:botId/messages': { message: sent } },
     });
     await screen.findByRole('combobox', { name: 'Chat mode' });
+    if (action === 'native') fireEvent.click(await screen.findByRole('button', { name: 'Voice call' }));
     if (action === 'native') await screen.findByRole('button', { name: 'Call Assistant' });
     fireEvent.click(screen.getByRole('checkbox', { name: 'Hands-free auto-send' }));
     fireEvent.click(screen.getByRole('button', { name: 'Dictate' }));

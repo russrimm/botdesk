@@ -241,7 +241,7 @@ describe('Composer mentions', () => {
 });
 
 describe('Composer hint', () => {
-  it('does not offer file attachments while they are blocked', () => {
+  it('does not offer to attach files where attachments are not allowed (Fast chat)', () => {
     const { container } = setup({ attachmentsAllowed: false });
     expect(container.querySelector('.composer__hint--keys')?.textContent).toBe('@ to mention a Bot');
   });

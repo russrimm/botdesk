@@ -53,6 +53,19 @@ describe('native live session ownership and lifecycle', () => {
     expect(deps.create).not.toHaveBeenCalled();
     expect(await service.list('user', 'bot')).toEqual([]);
   });
+  it('lets a slow Azure start take 25 seconds to connect', async () => {
+    deps.create = vi.fn(() => new Promise<{ remoteId: string; sdp: string }>((resolve) => { setTimeout(() => resolve({ remoteId: 'slow', sdp: 'answer' }), 25_000); }));
+    const pending = start();
+    await vi.advanceTimersByTimeAsync(25_000);
+    await expect(pending).resolves.toMatchObject({ sdp: 'answer' });
+  });
+  it('gives up when Azure has not answered after 30 seconds', async () => {
+    deps.create = vi.fn(() => new Promise<{ remoteId: string; sdp: string }>(() => {}));
+    const never = start();
+    const rejected = expect(never).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(30_000);
+    await rejected;
+  });
   it('does not apply the browser heartbeat timeout while Azure is still setting up the call', async () => {
     deps.create = vi.fn(() => new Promise<{ remoteId: string; sdp: string }>((resolve) => { setTimeout(() => resolve({ remoteId: 'slow', sdp: 'answer' }), 17_000); }));
     const pending = start();
@@ -79,6 +92,17 @@ describe('native live session ownership and lifecycle', () => {
       await stopping;
     }
     await expect(start()).rejects.toThrow(/Wait a minute/);
+  });
+  it('ends an active call when its Bot is deleted and does not resurrect the saved record', async () => {
+    const result = await start();
+    incoming({ type: 'session.input_transcript.delta', delta: 'Hi', start_ms: 0, end_ms: 50 });
+    const removing = service.removeForBot('user', 'bot');
+    await vi.advanceTimersByTimeAsync(3000);
+    await removing;
+    expect(sent).toContainEqual({ type: 'session.close' });
+    expect(await service.list('user', 'bot')).toEqual([]);
+    expect(await store.get('voice_sessions', result.id)).toBeUndefined();
+    expect(await service.list('other', 'bot')).toEqual([]);
   });
   it('does not create a paid session when initial persistence fails', async () => {
     vi.spyOn(store, 'put').mockRejectedValueOnce(new Error('disk full'));
@@ -225,13 +249,6 @@ describe('native live session ownership and lifecycle', () => {
     await vi.advanceTimersByTimeAsync(300);
     expect(deps.infer).toHaveBeenCalledTimes(1);
     expect(sent).toContainEqual(expect.objectContaining({ type: 'session.thinking.append', delegation_id: 'd2' }));
-  });
-  it('removes a deleted bot\'s saved calls and closes its open call', async () => {
-    await start();
-    const removing = service.removeForBot('user', 'bot');
-    await vi.advanceTimersByTimeAsync(3000);
-    await removing;
-    expect(await service.list('user', 'bot')).toEqual([]);
   });
   it('makes stop idempotent after confirmed remote closure', async () => {
     const result = await start();

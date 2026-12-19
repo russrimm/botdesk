@@ -4,7 +4,6 @@ import { LiveChatService, type LiveChatEvent } from '../services/liveChat';
 import { createLiveAzureDependencies } from '../services/liveChatAzure';
 import { listLivePersonas } from '../services/liveChatPersonas';
 import { core } from '../services/registry';
-import { SERVICE_KEYS, type BotService } from '../services/types';
 import type { HubPlugin } from './define';
 
 export function allowedLiveOrigin(origin: string | undefined, host: string | undefined, publicBase?: string): boolean {
@@ -25,11 +24,8 @@ export const liveChatPlugin: HubPlugin = (app, hub) => {
   const service = new LiveChatService(hub.config.liveChat, createLiveAzureDependencies(hub));
   hub.services.set('liveChat', service);
   hub.onDrain.push(() => service.close());
-  const bots = hub.services.get(SERVICE_KEYS.bots) as BotService | undefined;
-  if (bots) {
-    const unsubscribe = bots.onDeleted((bot) => service.removeForBot(bot.userId, bot.id));
-    hub.onClose.push(() => unsubscribe());
-  }
+  const stopWatching = core(hub).bots.onDeleted((bot) => service.removeForBot(bot.userId, bot.id));
+  hub.onDrain.push(() => stopWatching());
   app.get('/api/chat/live/capabilities', async (req) => {
     if (!req.user) throw new BotdeskError('unauthorized', 'Sign in required.', 401);
     return { enabled: hub.config.liveChat.enabled, model: hub.config.liveChat.deployment, voice: hub.config.liveChat.voice, preview: true, maxDurationMs: 300_000, personas: listLivePersonas() };

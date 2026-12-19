@@ -71,8 +71,7 @@ const caption = z.object({
 const usage = z.object({ seconds: z.number().finite().nonnegative() });
 const object = z.object({ type: z.string() }).passthrough();
 const MAX_DURATION = 300_000;
-/** Azure can take about 20 seconds to create and attach a session; wait longer than that before giving up. */
-const SETUP_TIMEOUT_MS = 30_000;
+const SETUP_TIMEOUT = 30_000;
 
 export class LiveChatService {
   #active = new Map<string, Active>();
@@ -87,15 +86,6 @@ export class LiveChatService {
     return docs.map((doc) => this.#active.has(doc.id) || doc.status === 'closed' ? doc : {
       ...doc, status: 'closed', confirmed: false, reason: 'Previous hub session ended without confirmed remote closure.',
     });
-  }
-
-  /** Ends the bot's open calls and deletes their saved captions: they go with the bot, like its conversation. */
-  async removeForBot(userId: string, botId: string): Promise<void> {
-    const open = [...this.#active.values()].filter((a) => a.doc.userId === userId && a.doc.botId === botId);
-    await Promise.all(open.map((a) => this.#stop(a, 'Bot deleted.').catch(() => undefined)));
-    await Promise.all(open.map((a) => a.writes.catch(() => undefined)));
-    const docs = await this.deps.store.list<LiveChatSession>('voice_sessions', { userId, where: { botId } });
-    for (const doc of docs) await this.deps.store.delete('voice_sessions', doc.id);
   }
 
   async start(userId: string, botId: string, offer: string, emit: (event: LiveChatEvent) => void, signal: AbortSignal, personaId: string = DEFAULT_LIVE_PERSONA): Promise<{ id: string; sdp: string }> {
@@ -127,7 +117,7 @@ export class LiveChatService {
     const cancel = (): void => { void this.#stop(a, 'Voice session canceled.'); };
     signal.addEventListener('abort', cancel, { once: true });
     this.#active.set(doc.id, a);
-    a.setup = setTimeout(() => { void this.#stop(a, 'Voice connection timed out. Remote usage may be unconfirmed.'); }, SETUP_TIMEOUT_MS);
+    a.setup = setTimeout(() => { void this.#stop(a, 'Voice connection timed out. Remote usage may be unconfirmed.'); }, SETUP_TIMEOUT);
     emit({ type: 'state', status: 'connecting', deadline: a.deadline });
     try {
       await this.#save(a);
@@ -175,6 +165,13 @@ export class LiveChatService {
   async close(): Promise<void> {
     this.#disposed = true;
     await Promise.all([...this.#active.values()].map((a) => this.#stop(a, 'Hub shutting down.')));
+  }
+  /** A deleted Bot takes its calls with it: end any open call, wait for its last write, then drop the saved sessions. */
+  async removeForBot(userId: string, botId: string): Promise<void> {
+    const open = [...this.#active.values()].filter((a) => a.doc.userId === userId && a.doc.botId === botId);
+    await Promise.all(open.map((a) => this.#stop(a, 'Bot deleted.')));
+    await Promise.all(open.map((a) => a.writes.catch(() => undefined)));
+    await this.deps.store.deleteWhere('voice_sessions', { userId, where: { botId } });
   }
   #owned(userId: string, id: string): Active {
     const a = this.#active.get(id);
