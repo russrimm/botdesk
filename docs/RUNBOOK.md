@@ -12,6 +12,7 @@ Select a **Call** button to start a voice call with one of the built-in personas
 Comedian, Brainstorm partner, Call coach, Study buddy) and speak and listen concurrently, with native interruptions
 and live speaker captions. Personas are defined on the hub (`liveChatPersonas.ts`); the browser sends only a persona
 id, never instruction text, and every persona shares the same AI-disclosure, no-tools, and no-invented-facts rules.
+The voice is asked to greet first, so you don't have to speak to start the conversation.
 The call bypasses Dragon playback and the dictation silence
 timer. Headphones are recommended; custom echo cancellation is not implemented.
 Starting a call stops dictation and buffered playback without deleting the draft. Typed Send,

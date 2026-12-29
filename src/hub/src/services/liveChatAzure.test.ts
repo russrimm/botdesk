@@ -8,7 +8,11 @@ describe('live Azure protocol', () => {
     try {
       const request = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
         expect(JSON.parse(String(init?.body))).toEqual({
-          session: { model: 'gpt-live-1.1', instructions: expect.any(String), audio: { output: { voice: 'marin' } }, delegation: { type: 'client' } },
+          session: {
+            model: 'gpt-live-1.1', instructions: expect.any(String), audio: { output: { voice: 'marin' } }, delegation: { type: 'client' },
+            // GPT-Live stays silent until the caller speaks unless the session is created with a request to greet first.
+            input: [{ type: 'message', role: 'developer', content: [{ type: 'input_text', text: expect.stringMatching(/greet the user now.*before they say anything/i) }] }],
+          },
           transport: { type: 'webrtc', sdp: 'offer' },
         });
         return new Response(JSON.stringify({ session: { id: 'sess_123' }, transport: { type: 'webrtc', sdp: 'answer' } }));

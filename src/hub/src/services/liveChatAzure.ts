@@ -7,7 +7,7 @@ import type { HubContext } from '../context';
 import { core } from './registry';
 import type { LiveChatDependencies, LivePeer } from './liveChat';
 
-import { LIVE_BASE_INSTRUCTIONS, DEFAULT_LIVE_PERSONA, livePersona } from './liveChatPersonas';
+import { LIVE_BASE_INSTRUCTIONS, LIVE_GREETING_INSTRUCTIONS, DEFAULT_LIVE_PERSONA, livePersona } from './liveChatPersonas';
 
 export function createLiveAzureDependencies(hub: HubContext, overrides: {
   token?: () => Promise<string>;
@@ -35,7 +35,10 @@ export function createLiveAzureDependencies(hub: HubContext, overrides: {
         method: 'POST', headers: { authorization: `Bearer ${authorization}`, 'content-type': 'application/json' },
         redirect: 'error', signal,
         body: JSON.stringify({
-          session: { model: hub.config.liveChat.deployment, instructions, audio: { output: { voice: hub.config.liveChat.voice } }, delegation: { type: 'client' } },
+          session: {
+            model: hub.config.liveChat.deployment, instructions, audio: { output: { voice: hub.config.liveChat.voice } }, delegation: { type: 'client' },
+            input: [{ type: 'message', role: 'developer', content: [{ type: 'input_text', text: LIVE_GREETING_INSTRUCTIONS }] }],
+          },
           transport: { type: 'webrtc', sdp: offer },
         }),
       });
